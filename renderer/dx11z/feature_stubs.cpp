@@ -35,11 +35,7 @@ void Perf_AddView(int, int, uint64_t, uint64_t) {}
 void Perf_GpuMark(int, bool) {}
 void Perf_FrameEnd() {}
 
-// ---- animated textures (HZ4) ----
-void  TexAnim_OnFree(int) {}
-void  TexAnim_OnUpload(int, const char*, int, int) {}
-void* TexAnim_Substitute(void* handle) { return handle; }
-float TexAnim_VOffset(int) { return 0.0f; }
+// ---- animated textures (HZ4): tex_anim.cpp ----
 
 // ---- car mirror ----
 bool CarMirror_Pass() { return false; }

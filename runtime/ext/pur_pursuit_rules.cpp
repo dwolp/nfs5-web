@@ -41,7 +41,7 @@ PursuitRulesConfig g_cfg;
 bool g_installed = false;
 unsigned g_faults = 0;
 uint32_t g_lastTick = 0xFFFFFFFF;
-uint8_t g_levelRecs[6][0x34];
+uint8_t (*g_levelRecs)[0x34];
 
 struct Perp {
     int car = 0;
@@ -82,7 +82,7 @@ int g_endCop = -1, g_endResult = 0;      // the police player's car, g_copResult
 uint32_t g_copResultTick = 0;
 bool g_copEnded = false;
 
-template <class T> T Rd(int base, int off) { return *(const T*)(uintptr_t)(base + off); }
+template <class T> T Rd(int base, int off) { return GRead<T>::at((uint32_t)(base + off)); }
 template <class T> void Wr(int base, int off, T v) { *(T*)(uintptr_t)(base + off) = v; }
 
 int AiOf(int car) {
@@ -119,6 +119,11 @@ float Dist(int a, int b) {
 float Speed(int car) {
     const float* v = (const float*)(uintptr_t)(car + 0x33C);
     return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+// the game reads the records, so they lie in its memory
+void AllocLevelRecs() {
+    if (!g_levelRecs) g_levelRecs = (uint8_t (*)[0x34])(uintptr_t)gheap_alloc(1, 6 * (0x34), 1);
 }
 
 void ApplyLevel(int P, int level) {
@@ -787,6 +792,7 @@ bool g_hookLimit = false, g_hookDetector = false;
 // perp vtables), which ask the flags below
 bool PursuitRules_Install() {
     if (g_installed || !g_cfg.enabled) return g_installed;
+    AllocLevelRecs();
     for (int i = 0; i < 6; ++i) {
         memcpy(g_levelRecs[i], (const void*)(uintptr_t)kStockLevel0, 0x34);
         *(int*)(g_levelRecs[i] + 0x00) = g_cfg.levelCops[i];

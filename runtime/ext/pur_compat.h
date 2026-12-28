@@ -55,6 +55,22 @@ inline uint32_t PurArg(char v) { return (uint32_t)(int32_t)v; }
 inline uint32_t PurArg(bool v) { return v ? 1u : 0u; }
 inline uint32_t PurArg(float v) { uint32_t u; memcpy(&u, &v, 4); return u; }
 inline uint32_t PurArg(const void *p) { return (uint32_t)(uintptr_t)p; }
+// a pointer held in the guest's memory: 4 bytes there, 8 in the native 64-bit program
+template <class T> inline T *GPtr(uint32_t at) { return (T *)(uintptr_t)*(const uint32_t *)(uintptr_t)at; }
+template <class T> struct GRead { static T at(uint32_t a) { return *(const T *)(uintptr_t)a; } };
+template <class T> struct GRead<T *> { static T *at(uint32_t a) { return GPtr<T>(a); } };
+// a text of ours handed to a game function: the native program's own memory lies above 4 GB, out of the game's reach, so
+// the game gets a copy in its memory (a ring: it uses such a text during the call, or keeps its own)
+extern "C" uint32_t pur_guest_text(const char *s);
+inline uint32_t PurArg(const char *s) {
+    return (uint64_t)(uintptr_t)s >> 32 ? pur_guest_text(s) : (uint32_t)(uintptr_t)s;
+}
+// the same for a small array of ours
+extern "C" uint32_t pur_guest_copy(const void *p, uint32_t bytes);
+template <class T> inline T *GTemp(const T *p, int n) {
+    return (uint64_t)(uintptr_t)p >> 32 ? (T *)(uintptr_t)pur_guest_copy(p, (uint32_t)(n * (int)sizeof(T))) : const_cast<T *>(p);
+}
+inline uint32_t PurArg(char *s) { return PurArg((const char *)s); }
 
 // cdecl / stdcall game function: eax
 template <class... A> uint32_t GCall(uint32_t fn, A... a) {

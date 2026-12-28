@@ -9,6 +9,9 @@
 #include "hot_pursuit_menu.h"
 
 static const char kIni[] =
+#ifndef __wasm__      // the native build ships no sound files of its own: the game's siren (SND_coll.bnk), no police radio
+    "siren_bank=0\n" "siren_region=0\n" "radio2=0\n"
+#endif
     "cop_ai=1\n" "rules=1\n" "fx=1\n" "quick_race=0\n" "hp_menu=1\n" "eight_cars=1\n" "perf=0\n"
     "hud_dx=0\n" "hud_dy=0\n" "hud_line=20\n" "circuit_spread=1\n" "circuit_grid=1\n" "patrol_kmh=70\n"
     "encounter=1\n" "ai_crash_kmh=60\n" "ai_stop=0.15\n" "converge_m=80\n" "attend_m=40\n"

@@ -139,7 +139,7 @@ static int has_text(const char *s, const char *want){      /* strstr, any case *
 }
 static int find_row(CPU *c, uint32_t acc, const char *want, const char *what){
     int n = (int)thiscall(c, acc, vfn(acc, 0x24), 0, NULL);
-    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < n && i < 64; i++){      /* pass 1: nothing matched, the rows there are */
+    for (int pass = 0; pass < 2; pass++) for (int i = 0; i < n && i < 256; i++){      /* pass 1: nothing matched, the rows there are */
         uint32_t ia = (uint32_t)i, sp = thiscall(c, acc, vfn(acc, 0x30), 1, &ia);
         const char *s = sp ? (const char*)g_mem + sp : NULL;
         if (!s) continue;
@@ -545,7 +545,7 @@ static void picks(CPU *c, const char *text, int page){
         if (hit >= 0){ set_index(c, acc, hit); pu_daytime_tick(c, page); }      /* the time of day follows the track */
         else {
             LOG("picks: %s has no '%s' in %d rows:", it, eq + 1, n);
-            for (int i = 0; i < n && i < 64; i++){ uint32_t ia = (uint32_t)i, sp = thiscall(c, acc, vfn(acc, 0x30), 1, &ia);
+            for (int i = 0; i < n && i < 256; i++){ uint32_t ia = (uint32_t)i, sp = thiscall(c, acc, vfn(acc, 0x30), 1, &ia);
                                                    if (sp) LOG("  row %d '%.40s'", i, (const char*)g_mem + sp); }
         }
     }

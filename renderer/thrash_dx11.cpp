@@ -155,7 +155,7 @@ static HWND CreateHostWindow(int w, int h) {
     RECT r = {0, 0, w, h};
     const DWORD style = WS_OVERLAPPEDWINDOW;
     AdjustWindowRect(&r, style, FALSE);
-    HWND hwnd = CreateWindowExA(0, "nfs5web", "Porsche Unleashed (nfs5-web)", style,
+    HWND hwnd = CreateWindowExA(0, "nfs5web", "Porsche Unleashed", style,
                                 CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top,
                                 nullptr, nullptr, wc.hInstance, nullptr);
     if (hwnd) {
@@ -384,8 +384,10 @@ static void ScriptedClicks() {
     }
 }
 
+static bool g_softPending;   // a software frame since the last page flip
 void r_pageflip(void) {
     g_frames++;
+    g_softPending = false;
     if (getenv("MOUSEPOS") && g_frames % 5 == 0) {
         const uint8_t* gx = g_mem + 0x006A6448u; const uint8_t* gy = g_mem + 0x006A6444u;
         fprintf(stderr, "[mousepos] frame %ld: host %d,%d  guest handler %d,%d  queued %u%c", g_frames, g_mx, g_my,
@@ -474,6 +476,11 @@ void r_unlockwindow(uint32_t pixels, int w, int h, int pitch) {
         tex->Release();
     }
     delete[] rgba;
+    // the films (intro, end of an era) write one frame after another into the visible window and never flip: a second
+    // software frame without a flip in between is such a frame and is shown here. Without this the screen stayed black
+    // and Windows called the program "not responding" for the length of the film (no messages were read either).
+    if (g_softPending) r_pageflip();
+    g_softPending = true;
 }
 
 int r_readrect(int x, int y, int w, int h, uint32_t buf) {

@@ -165,6 +165,9 @@ void sub_004677d0(CPU *restrict c){
     sub_004677d0_orig(c);
 }
 
+/* the track the texture manager is loading (renderer/dx11z/tex_anim.cpp) */
+const char *pu_track_name(void){ return (const char *)(g_mem + 0x00657444u); }
+
 /* ---- walls ---- */
 static const char *const k_hs_tracks[] = { "aquatica", "atlantic", "dolphin", "country", "empire", "france", "germany", "gt1", "gt2", "gt3",
     "hills", "hometown", "lostcany", "park", "redrock", "rockypas", "snowy", "summit", "uk" };
@@ -1895,7 +1898,12 @@ void sub_004fae20(CPU *restrict c){
     }
     if (save && ns == nd && !memcmp(out, save, (size_t)nd * TRK_STRIDE)){ fprintf(stderr, "[trk] save copy %u tracks, as the data file\n", ns); free(out); free(data); return; }
     uint32_t dst = tab;
-    if (!tab || ns < nd) dst = gheap_alloc(1, nd * TRK_STRIDE, 1);
+    if (!tab || ns < nd){          /* from the game's own allocator, 0059ECB0(size, 0, name): 004FAFB0 gives the table back to it */
+        const uint32_t sp = c->esp, ax = c->eax, cx = c->ecx, dx = c->edx;
+        PUSHA(0x005DB338u); PUSHA(0); PUSHA(nd * TRK_STRIDE); PUSHA(0);
+        sub_0059ecb0(c);
+        dst = c->eax; c->esp = sp; c->eax = ax; c->ecx = cx; c->edx = dx;
+    }
     memcpy(g_mem + dst, out, (size_t)nd * TRK_STRIDE);
     MR32(TRK_TABLE) = dst; MR32(TRK_TABLE2) = dst; MR32(TRK_COUNT) = nd;
     fprintf(stderr, "[trk] save copy %u tracks -> %u in the data order (%d moved), records: %d places kept, %d stale places replaced\n",

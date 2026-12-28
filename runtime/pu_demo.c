@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "cpu.h"
 #include "decls.h"
 uint32_t gheap_alloc(int heap, uint32_t n, int zero);
@@ -99,6 +100,29 @@ int pu_demo_garage(const uint32_t *ids, int n){
     for (unsigned i = 0; i < sizeof CARS / sizeof *CARS; i++) for (int j = 0; j < n; j++) if (ids[j] == CARS[i]){ k++; break; }
     return k >= 15;
 }
+static void garage(CPU *c);
+/* DEMO_OPEN=<name> (a tool, run once): the same for a profile that exists, 3 s after it is loaded */
+static void open_all(CPU *c){
+    career_done();
+    garage(c);
+    pu_guest_call(c, 0x004F3E40u, 0, NULL, 0);      /* the car lists, with the track lists (004FBC10) */
+    pu_guest_call(c, 0x00505570u, 0, NULL, 0);      /* the tournament lists */
+    pu_guest_call(c, 0x00510AF0u, 0, NULL, 0);      /* save */
+}
+static void open_existing(CPU *c){
+    static int done; static double at;
+    const char *who = getenv("DEMO_OPEN");
+    if (done || !who || !*who || !MR32(SCREENS) || strcmp(who, (const char *)g_mem + 0x00691DC8u)) return;
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    const double now = (double)t.tv_sec + t.tv_nsec / 1e9;
+    if (!at) at = now + 3.0;
+    if (now < at) return;
+    done = 1;
+    const uint32_t ecx = c->ecx, eax = c->eax, edx = c->edx, eip = c->eip;
+    open_all(c);
+    c->ecx = ecx; c->eax = eax; c->edx = edx; c->eip = eip;
+    fprintf(stderr, "[demo] profile '%s' opened and saved\n", who);
+}
 static void garage(CPU *c){
     static uint32_t buf;
     if (!buf) buf = gheap_alloc(1, 128, 1);
@@ -132,6 +156,7 @@ static void garage(CPU *c){
 
 /* the frontend's tick */
 void pu_demo_tick(CPU *c){
+    open_existing(c);
     if (!g_window) return;
     const uint32_t ecx = c->ecx, eax = c->eax, edx = c->edx, eip = c->eip;
     if (g_waiting){
@@ -140,11 +165,7 @@ void pu_demo_tick(CPU *c){
             fprintf(stderr, "[demo] answer %s\n", yes ? "yes" : "no");
             g_waiting = 0;
             if (yes){
-                career_done();
-                garage(c);
-                pu_guest_call(c, 0x004F3E40u, 0, NULL, 0);      /* the car lists, with the track lists (004FBC10) */
-                pu_guest_call(c, 0x00505570u, 0, NULL, 0);      /* the tournament lists */
-                pu_guest_call(c, 0x00510AF0u, 0, NULL, 0);      /* save */
+                open_all(c);
             }
             const uint32_t next = 0xFFFFFFFFu;
             pu_guest_call(c, 0x004D23F0u, MR32(SCREENS), &next, 1);

@@ -140,6 +140,9 @@ static void evolution_width(CPU *c, uint32_t text){
  * table, the career's lists and the online pages; not the rows of an open list, the test drive, the records or "24 hours").
  * 0 = the plain name */
 uint32_t pu_daytime_track_name(CPU *c, uint32_t id){
+#ifndef __wasm__
+    return 0;             /* the native renderer has no night of its own yet (pu_night.c): every race has the track's own light */
+#endif
     static struct { uint32_t id, text; int row, rev; } made[512]; static int n;
     const uint32_t ret = MR32(c->esp);
     uint32_t list = 0;

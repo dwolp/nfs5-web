@@ -5,7 +5,8 @@
  *
  * A PC call redirect touched one call site; an override catches every caller, so each one asks the return address on
  * the guest stack (the lifted code pushes the real one) and runs the stock body for any other caller.
- * Wasm only: the C++ side reads game memory through plain pointers (g_mem is 0 there); the native build keeps the stock game. */
+ * The C++ side reads game memory through plain pointers, so g_mem has to be 0: always in wasm, in the native build when its
+ * memory got its own addresses (runtime/mem.c); elsewhere the pursuit stays off. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,9 +17,7 @@
 
 void dispatch_indirect(CPU *c, uint32_t target);
 uint32_t gheap_alloc(int kind, uint32_t size, int zero);
-#ifdef __wasm__
-int host_vk_down(int vk);         /* runtime/web/input_web.c */
-#endif
+int host_vk_down(int vk);         /* runtime/web/input_web.c, renderer/thrash_dx11.cpp */
 
 /* runtime/ext/pur_*.cpp */
 void pur_init(void);
@@ -55,11 +54,24 @@ static _Thread_local CPU *g_pc;
 static _Thread_local uint32_t g_esp;              /* the guest esp at the innermost override's entry */
 static int g_on = -1;               /* -1: not started yet */
 
-#ifdef __wasm__
 int pur_key_down(int vk){ return host_vk_down(vk); }
-#else
-int pur_key_down(int vk){ (void)vk; return 0; }
-#endif
+/* a text or a small array for a game function, in the game's memory (pur_compat.h PurArg, GTemp): a ring of 64 places */
+static uint32_t guest_place(void){
+    static uint32_t ring; static unsigned at;
+    if (!ring) ring = gheap_alloc(1, 64u * 256u, 1);
+    return ring + 256u * (at++ % 64u);
+}
+uint32_t pur_guest_text(const char *s){
+    if (!s) return 0;
+    const uint32_t p = guest_place();
+    snprintf((char *)(g_mem + p), 256, "%s", s);
+    return p;
+}
+uint32_t pur_guest_copy(const void *from, uint32_t bytes){
+    const uint32_t p = guest_place();
+    memcpy(g_mem + p, from, bytes <= 256u ? bytes : 256u);
+    return p;
+}
 uint32_t pur_esp(void){ return g_esp; }
 
 /* every override and hook comes in here first: the CPU for the guest calls, the start-up on the first one */
@@ -67,12 +79,8 @@ static int enter(CPU *c){
     g_pc = c;
     if (g_on < 0){
         if (!MR8(RETURN_NAME)) memcpy(g_mem + RETURN_NAME, "quickrace", 10);
-#ifdef __wasm__
-        g_on = 1;
-        pur_init();
-#else
-        g_on = 0;
-#endif
+        g_on = g_mem == 0;
+        if (g_on) pur_init();
     }
     return g_on;
 }
@@ -315,7 +323,17 @@ void sub_004a7660(CPU *restrict c){
 /* the lap update, cdecl(car) from 00416A14; LM1 endurance (runtime/pu_lemans.c): its clock runs first */
 int lm_race_on(void); void lm_lap(uint32_t car); void lm_hud(void); uint32_t lm_lap_slot(uint32_t car);
 void lm_lap_done(uint32_t car, int32_t lap0);
+static void lap_update(CPU *restrict c);
 void sub_00416310(CPU *restrict c){
+    /* LAPLOG=1 (tests: the lap records of the converted tracks): every finished lap of every car */
+    static int log = -1;
+    if (log < 0) log = getenv("LAPLOG") != NULL;
+    const uint32_t car = log && RET == 0x00416A19u ? ARG(0) : 0; const int32_t n = car ? (int32_t)MR32(car + 0xB20u) : 0;
+    lap_update(c);
+    if (car && (int32_t)MR32(car + 0xB20u) > n && n >= 0 && n < 8)
+        fprintf(stderr, "[lap] car %u lap %d: %u ticks\n", MR32(car + 0x520u), n + 1, MR32(car + 0xB28u + 4u * (uint32_t)n));
+}
+static void lap_update(CPU *restrict c){
     uint32_t keep = 0, kept = 0, car = 0; int32_t lap0 = 0;
     if (RET == 0x00416A19u && lm_race_on()){
         car = ARG(0); lap0 = (int32_t)MR32(car + 0xB20u);

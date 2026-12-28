@@ -77,8 +77,8 @@ using VoiceFn = int(__cdecl*)(int voice);
 using SetVolumeFn = int(__cdecl*)(int voice, int vol);
 using VoidFn = void(__cdecl*)();
 
-template <class T> T Rd(int base, int off) { return *(const T*)(uintptr_t)(base + off); }
-template <class T> T G(uint32_t va) { return *(const T*)(uintptr_t)va; }
+template <class T> T Rd(int base, int off) { return GRead<T>::at((uint32_t)(base + off)); }
+template <class T> T G(uint32_t va) { return GRead<T>::at(va); }
 
 
 bool IsCall(uint32_t site, uint32_t target) {

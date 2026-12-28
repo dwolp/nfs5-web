@@ -53,6 +53,7 @@ void Tex_Shutdown() {
 
 void Tex_Reset() {
     CarPaint_OnResetAll();   // CP1
+    TexAnim_OnReset();       // HZ4
     for (int i = 0; i < MAX_TEXTURES; i++) {
         if (g_texSlots[i].used) {
             if (g_texSlots[i].srv) g_texSlots[i].srv->Release();

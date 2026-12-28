@@ -117,12 +117,20 @@ static int app_layout(void){
                       "; 0 = the desktop's size\nwidth=0\nheight=0\n"
                       "; 1 = wait for the screen (smooth), 0 = as fast as possible\nvsync=1\n"
                       "; edge smoothing: 1, 2, 4 or 8\nmsaa=4\n"
-                      "; 0 = races in 4:3\nwidescreen=1\n", f); fclose(f); } }
+                      "; 0 = races in 4:3\nwidescreen=1\n"
+                      "[game]\n"
+                      "; 1 = play the two intro films at the start (Esc skips one)\nintro=0\n"
+                      "; 0 = the plain game: no High Stakes tracks, no Hot Pursuit\nextras=1\n", f); fclose(f); } }
     if (!getenv("DX11Z_INI")) _putenv_s("DX11Z_INI", p);
+    /* extras\\: files read in place of the game folder's (converted High Stakes tracks, the Hot Pursuit menu); without it the stock game */
+    const int intro = GetPrivateProfileIntA("game", "intro", 0, p), extras = GetPrivateProfileIntA("game", "extras", 1, p);
+    if (!extras) _putenv_s("PURSUIT", "0");
+    snprintf(p, sizeof p, "%s/extras", dir);
+    for (char *q = p; *q; q++) if (*q == '\\') *q = '/';
+    if (extras && GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES && !getenv("NFS5_ADDON")) _putenv_s("NFS5_ADDON", p);
     if (!getenv("ALARM")) _putenv_s("ALARM", "0");              /* no time limit */
-    /* the intro films (EArts-av, inPC-av) never show a picture and the game waits for them for ever; the browser build
-     * leaves the files out */
-    if (!getenv("NFS5_ARGS")) _putenv_s("NFS5_ARGS", "nointromovies=1");
+    /* the intro films (EArts-av, inPC-av) only when asked for: a quick start */
+    if (!intro && !getenv("NFS5_ARGS")) _putenv_s("NFS5_ARGS", "nointromovies=1");
     return 1;
 }
 
@@ -160,6 +168,7 @@ int main(int argc, char **argv){
     mem_commit(TEB_BASE, 0x20000);
     mem_commit(STACK_LO, STACK_HI - STACK_LO);
     fileio_set_root(root);
+    { extern int fileio_set_addon(const char *); const char *ad = getenv("NFS5_ADDON"); if (ad && *ad) fileio_set_addon(ad); }
     { const char *sd = getenv("NFS5_SAVEDIR"); if (sd && *sd) fileio_set_write_root(sd); }
     dispatch_init(); win32_init();
     if (getenv("BT")) g_bt_on = 1;

@@ -131,8 +131,10 @@ void fileio_set_write_root(const char *dir){
 }
 /* runtime/module.c: a file in the game folder itself (never the save
  * overlay), such as server.dll; 0 if it does not exist. */
+static int lpack_resolve(const char *win, char *out, size_t outsz);
 int fileio_resolve_game(const char *win, char *out, size_t outsz){
     struct stat st;
+    if (lpack_resolve(win, out, outsz)) return 1;        /* the native build's tracks folder */
     return resolve_in(g_root, win, out, outsz) && stat(out, &st) == 0 && S_ISREG(st.st_mode);
 }
 /* The save overlay holds what the game wrote (its profile folder) and the
@@ -225,6 +227,15 @@ int fileio_set_language_pack(const char *rel){
     qsort(g_lf, (size_t)g_lnf, sizeof *g_lf, lfile_cmp);
     return g_lnf;
 }
+/* Native build: a folder beside the game folder whose files are read instead of the game's (the converted High Stakes
+ * tracks), so the game folder itself stays as it was. Uses the language pack's table: this game has no packs. */
+int fileio_set_addon(const char *dir){
+    snprintf(g_lroot, sizeof g_lroot, "%s", dir);
+    lpack_walk(g_lroot, "");
+    qsort(g_lf, (size_t)g_lnf, sizeof *g_lf, lfile_cmp);
+    fprintf(stderr, "file: add-on folder = %s, %d files\n", g_lroot, g_lnf);
+    return g_lnf;
+}
 static int lpack_resolve(const char *win, char *out, size_t outsz){
     if (!g_lnf) return 0;
     char rel[1024]; rel_of(win, rel, sizeof rel);
@@ -283,7 +294,7 @@ static void copy_up(const char *win, const char *wpath){
     if (!g_wroot[0]) return;
     struct stat st; if (stat(wpath, &st) == 0) return;
     char src[1024];
-    if (resolve_in(g_root, win, src, sizeof src) && stat(src, &st) == 0 && S_ISREG(st.st_mode))
+    if ((lpack_resolve(win, src, sizeof src) || resolve_in(g_root, win, src, sizeof src)) && stat(src, &st) == 0 && S_ISREG(st.st_mode))
         copy_file(src, wpath);
 }
 
@@ -396,6 +407,7 @@ int fileio_open_writers(void){ return g_open_wr; }
 #define FH_MAX  256
 typedef struct { int fd; int empty; int used; char path[512]; DIR *dir; char pat[128];
                  DIR *dir2; char path1[512];        /* dir2: game root (while the save overlay is active) */
+                 int ad; char adir[256];            /* a scan's place in the add-on folder's list, and its folder there */
                  int wr;                            /* wr: opened for writing (g_open_wr) */
                  int gf; unsigned gf_gen; int64_t pos, size; } FH;   /* gf: a game folder file's name + 1 (GF_CACHE) */
 static FH g_fh[FH_MAX];
@@ -470,6 +482,14 @@ static int wild_match(const char *p, const char *s){
  * attributes/size).  Every entry used to be returned regardless of the
  * pattern and as a "file"; the game never saw its profile folders
  * (FILE_ATTRIBUTE_DIRECTORY). */
+/* the add-on folder's file <dir>/<name>, 0 if it has none (fileio_set_addon) */
+static const struct lfile *addon_file(const char *dir, const char *name){
+    if (!g_lnf) return 0;
+    char k[1300]; snprintf(k, sizeof k, "%s%s%s", dir, dir[0] ? "/" : "", name);
+    for (char *q = k; *q; q++) *q = (char)tolower((unsigned char)*q);
+    struct lfile key = { k, 0 };
+    return bsearch(&key, g_lf, (size_t)g_lnf, sizeof *g_lf, lfile_cmp);
+}
 static int find_next(FH *f, char *nm, size_t nsz, char *full, size_t fsz){
     struct dirent *e;
     if (f->dir){
@@ -488,7 +508,23 @@ static int find_next(FH *f, char *nm, size_t nsz, char *full, size_t fsz){
                 snprintf(p, sizeof p, "%s/%s", f->path1, e->d_name);
                 if (stat(p, &st) == 0) continue; }
             snprintf(nm, nsz, "%s", e->d_name);
-            snprintf(full, fsz, "%s/%s", f->path, e->d_name); return 1; }
+            const struct lfile *a = addon_file(f->adir, e->d_name);
+            if (a) snprintf(full, fsz, "%s/%s", g_lroot, a->rel);
+            else snprintf(full, fsz, "%s/%s", f->path, e->d_name);
+            return 1; }
+    }
+    /* then the add-on folder's files that neither of them has */
+    const size_t dl = strlen(f->adir);
+    for (; f->ad < g_lnf; f->ad++){
+        const char *k = g_lf[f->ad].key, *b = strrchr(k, '/');
+        if ((b ? (size_t)(b - k) : 0) != dl || strncmp(k, f->adir, dl)) continue;
+        const char *name = g_lf[f->ad].rel + (b ? b - k + 1 : 0);
+        char p[1300]; struct stat st;
+        if (!wild_match(f->pat, name)) continue;
+        snprintf(p, sizeof p, "%s/%s", f->path, name); if (stat(p, &st) == 0) continue;
+        if (f->path1[0]){ snprintf(p, sizeof p, "%s/%s", f->path1, name); if (stat(p, &st) == 0) continue; }
+        snprintf(nm, nsz, "%s", name); snprintf(full, fsz, "%s/%s", g_lroot, g_lf[f->ad].rel);
+        f->ad++; return 1;
     }
     return 0;
 }
@@ -955,6 +991,7 @@ int fileio_call(CPU *c, const char *n, uint32_t *out){
                else { f->dir=d1; f->dir2=d2; snprintf(f->pat,sizeof f->pat,"%s",pat);
                       snprintf(f->path1,sizeof f->path1,"%s",wreal);
                       snprintf(f->path,sizeof f->path,"%s",real);
+                      rel_of(win, f->adir, sizeof f->adir); for (char *q = f->adir; *q; q++) *q = (char)tolower((unsigned char)*q);
                       char nm[260], full[1300];
                       if (!find_next(f, nm, sizeof nm, full, sizeof full)){
                           if(f->dir) closedir(f->dir); if(f->dir2) closedir(f->dir2);

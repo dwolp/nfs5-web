@@ -109,7 +109,7 @@ bool g_installed = false;
 unsigned g_faults = 0;
 bool g_hudLogged = false;
 
-template <class T> T Rd(int base, int off) { return *(const T*)(uintptr_t)(base + off); }
+template <class T> T Rd(int base, int off) { return GRead<T>::at((uint32_t)(base + off)); }
 template <class T> void Wr(int base, int off, T v) { *(T*)(uintptr_t)(base + off) = v; }
 
 
@@ -192,7 +192,7 @@ void GlowRear(float* rec, int matrix, int a3, float intensity) {
     memcpy(copy, rec, sizeof copy);
     copy[4] = -copy[4]; copy[5] = -copy[5]; copy[6] = -copy[6];
     ++g_glowRear;
-    GOrig(kGlowFn, copy, matrix, a3, intensity);
+    GOrig(kGlowFn, GTemp(copy, 24), matrix, a3, intensity);
 }
 
 void __cdecl H_Glow(float* rec, int matrix, int a3, float intensity) {
@@ -314,11 +314,11 @@ using ClassifyFn = void(__cdecl*)(int car);
 void __cdecl H_Classify(int car) {
     __try {
         if (g_cfg.log && NetPursuit_Active()) {
-            const int* b = *(int* const*)(uintptr_t)(car + 0x558);
+            const int* b = GPtr<int>((uint32_t)car + 0x558);
             if (b) Log("NET2: classify car %d class %X file '%.15s'", Rd<int>(car, 0x520), b[2], (const char*)b + 0x228);
         }
         if (HpActive() && *(const int*)(uintptr_t)kRaceTypeG == 1) {
-            int* blk = *(int* const*)(uintptr_t)(car + 0x558);
+            int* blk = GPtr<int>((uint32_t)car + 0x558);
             const char* file = blk ? (const char*)blk + 0x228 : "";   // the car's own model (NET2: other players' too)
             if (blk && (blk[2] & 1) && !(blk[2] & 0x40) && _strnicmp(file, "cop", 3) == 0) {
                 blk[2] |= 0x40;                                  // HumanCop
@@ -444,7 +444,7 @@ char __cdecl H_CheatCops(int bit) {
     if (g_cfg.log) Log("PUR4 quick race pursuit: %d racers, %d cop cars", racers, cops);
     if (HpActive()) {
         // the setup stream of FUN_004ECF00 (param_1 at [esp+40] at the cheat call): no traffic, Expert
-        int* stream = *(int* const*)(frame + 0x40);
+        int* stream = GPtr<int>((uint32_t)(uintptr_t)frame + 0x40);
         if (stream) {
             GCall(kSetupKey, 0x16, stream, 0);
             GCall(kSetupKey, 0x12, stream, 2);
@@ -518,7 +518,7 @@ void GetHudStyle(HudStyle& s, int fallbackFont) {
 void Quad(float x, float y, float w, float h, uint32_t c0, uint32_t c1, uint32_t c2, uint32_t c3) {
     float v[16] = { x, y, 0, 1, x + w, y, 0, 1, x + w, y + h, 0, 1, x, y + h, 0, 1 };
     uint32_t c[4] = { c0, c1, c2, c3 };
-    GCall(kTrayQuad, v, c);
+    GCall(kTrayQuad, GTemp(v, 16), GTemp(c, 4));
 }
 
 // bottom centre, above any shown HUD element it would cover
@@ -554,8 +554,11 @@ void Text(const char* s, uint32_t argb, float x, float y, int font) {
 float TextWidth(const char* s, int font) {
     const int drawer = font ? Rd<int>(font, 4) : 0, f = drawer ? Rd<int>(drawer, 4) : 0;
     if (!f || !*s) return 0.0f;
-    float x = 0, y = 0, w = 0, h = 0;
-    GCall(kTextBox, f, s, &x, &y, &w, &h);
+    static float* box;                          // x, y, w, h: the game writes them, so they lie in its memory
+    if (!box) box = (float*)(uintptr_t)gheap_alloc(1, 16, 1);
+    box[0] = box[1] = box[2] = box[3] = 0;
+    GCall(kTextBox, f, s, &box[0], &box[1], &box[2], &box[3]);
+    const float w = box[2];
     return w > 0.0f && w < 640.0f ? w : 0.0f;
 }
 
@@ -1045,7 +1048,7 @@ extern "C" int pur_fx_flag(int which) {
     default: return 0;
     }
 }
-extern "C" uint32_t pur_fx_bank_name(void) { return GAddr(g_copBankName); }
+extern "C" uint32_t pur_fx_bank_name(void) { return PurArg(g_copBankName); }
 extern "C" int pur_fx_siren_slot(void) { return g_sirenSlot; }
 extern "C" int pur_fx_cops_wanted(void) { return g_copsWanted; }
 extern "C" void pur_fx_update_lights(uint32_t self) { H_UpdateLights((int)self, 0); }
