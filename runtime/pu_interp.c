@@ -61,12 +61,8 @@ static uint32_t rd32(uint32_t a){ uint32_t v; memcpy(&v, g_mem + a, 4); return v
 static void wr32(uint32_t a, uint32_t v){ memcpy(g_mem + a, &v, 4); }
 static int interp_on(void){
     if (g_on < 0){
-#ifdef __wasm__
-        const char *e = getenv("INTERP");
+        const char *e = getenv("INTERP");      /* the native build presents with vsync (thrash_dx11.cpp) */
         g_on = !(e && *e == '0');
-#else
-        g_on = 0;
-#endif
     }
     return g_on;
 }

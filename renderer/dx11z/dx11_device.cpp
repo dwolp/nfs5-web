@@ -5,6 +5,7 @@
 #include "materials.h"
 #include "log.h"
 #include <windows.h>
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <cstdint>
 #include <cstdio>
@@ -15,7 +16,7 @@
 #include <wrl/client.h>
 
 // PERF7: 0 = no NVIDIA driver worker thread (see DX11_Init); [display] driver_threads=1 restores it.
-#define DRIVER_THREADS_DEFAULT 0
+#define DRIVER_THREADS_DEFAULT 1
 
 DX11Device g_dx;
 DisplayConfig g_displayConfig;
@@ -438,10 +439,11 @@ static LPARAM MapMouseLParam(const DX11Device& dev, LPARAM value) {
         return value;
     const int clientW = client.right - client.left;
     const int clientH = client.bottom - client.top;
-    const int x = (short)LOWORD(value);
+    const int px = dev.width > 0 ? (int)((long long)DX11_PictureX(dev) * clientW / dev.width) : 0;   // side bars
+    const int x = (short)LOWORD(value) - px;
     const int y = (short)HIWORD(value);
     POINT mapped = DX11_MapClientPointToLogical(
-        x, y, clientW, clientH, dev.logicalW, dev.logicalH);
+        x, y, clientW - 2 * px, clientH, dev.logicalW, dev.logicalH);
     return MAKELPARAM((short)mapped.x, (short)mapped.y);
 }
 
@@ -807,17 +809,38 @@ void DX11_SetAuxiliaryTargetSize(DX11Device& dev, int w, int h) {
     dev.auxiliaryTargetH = h > 0 ? h : 0;
 }
 
+int DX11_PictureW(const DX11Device& dev) {
+    const int w = DX11_TargetWidth(dev), h = DX11_TargetHeight(dev);
+    if (dev.auxiliaryTargetW > 0 || dev.logicalW <= 0 || dev.logicalH <= 0) return w;
+    const int pw = (int)((long long)h * dev.logicalW / dev.logicalH);
+    return pw * 102LL < w * 100LL ? pw : w;      // a rounding difference is no bar
+}
+int DX11_PictureX(const DX11Device& dev) { return (DX11_TargetWidth(dev) - DX11_PictureW(dev)) / 2; }
+
+// the bars beside a narrower picture, before the frame is shown
+static void ClearSideBars(DX11Device& dev) {
+    const int x = DX11_PictureX(dev), w = DX11_PictureW(dev);
+    if (x <= 0 || !dev.rtv) return;
+    static ID3D11DeviceContext1* ctx1;
+    if (!ctx1 && FAILED(dev.context->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&ctx1))) return;
+    const float black[4] = {0, 0, 0, 1};
+    const D3D11_RECT bars[2] = {{0, 0, x, dev.height}, {x + w, 0, dev.width, dev.height}};
+    ctx1->ClearView(dev.rtv, black, bars, 2);
+}
+
 void DX11_ApplyGpuViewport(DX11Device& dev) {
     if (!dev.context)
         return;
-    int w = DX11_TargetWidth(dev) > 0 ? DX11_TargetWidth(dev) : 1;
+    int w = DX11_PictureW(dev) > 0 ? DX11_PictureW(dev) : 1;
     int h = DX11_TargetHeight(dev) > 0 ? DX11_TargetHeight(dev) : 1;
+    const int px = DX11_PictureX(dev);
     D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = (float)px;
     vp.Width = (float)w;
     vp.Height = (float)h;
     vp.MaxDepth = 1.0f;
     dev.context->RSSetViewports(1, &vp);
-    D3D11_RECT scissor = {0, 0, (LONG)w, (LONG)h};
+    D3D11_RECT scissor = {(LONG)px, 0, (LONG)(px + w), (LONG)h};
     dev.context->RSSetScissorRects(1, &scissor);
 }
 
@@ -961,7 +984,7 @@ bool DX11_Init(DX11Device& dev, HWND hwnd, int width, int height) {
     HRESULT hr = S_OK;
     for (int attempt = 0;; ++attempt) {
         hr = D3D11CreateDeviceAndSwapChain(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, createFlags,
+            nullptr, getenv("DX_WARP") ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, createFlags,
             requestedLevels, 1, D3D11_SDK_VERSION,
             &scd, &dev.swapChain, &dev.device, &featureLevel, &dev.context);
         if (FAILED(hr)) break;
@@ -1130,7 +1153,7 @@ bool DX11_ReadRect565(DX11Device& dev, int x, int y, int w, int h, uint16_t* out
     // The current target: the back buffer for the main frame, a cube face
     // during the R1 capture (the game's flare code runs inside the captured
     // passes too and takes its one-time reference there).
-    const int gw = DX11_TargetWidth(dev), gh = DX11_TargetHeight(dev);
+    const int gw = DX11_PictureW(dev), gh = DX11_TargetHeight(dev), px = DX11_PictureX(dev);
     // Region on the GPU target, clamped; one GPU pixel per logical pixel.
     int gx0 = (int)((long long)x * gw / lw), gy0 = (int)((long long)y * gh / lh);
     int gx1 = (int)((long long)(x + w) * gw / lw), gy1 = (int)((long long)(y + h) * gh / lh);
@@ -1199,7 +1222,7 @@ bool DX11_ReadRect565(DX11Device& dev, int x, int y, int w, int h, uint16_t* out
         else if (rvd.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D)
             srcSub = D3D11CalcSubresource(rvd.Texture2D.MipSlice, 0, srcDesc.MipLevels);
     }
-    D3D11_BOX box = {(UINT)gx0, (UINT)gy0, 0, (UINT)gx1, (UINT)gy1, 1};
+    D3D11_BOX box = {(UINT)(gx0 + px), (UINT)gy0, 0, (UINT)(gx1 + px), (UINT)gy1, 1};
     dev.context->CopySubresourceRegion(g_readStaging, 0, 0, 0, 0, backBuf, srcSub, &box);
     backBuf->Release();
     D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -1364,6 +1387,7 @@ void DX11_Present(DX11Device& dev) {
     if (dev.swapChain && !dev.minimized) {
         g_presentCount++;
         Perf_GpuMark(GZ_RESOLVE, false);
+        ClearSideBars(dev);
         DX11_ResolveToBackbuffer(dev);
         Perf_GpuMark(GZ_RESOLVE, true);
         // Opt-in readback of the six software-rendered startup frames. Used to

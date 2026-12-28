@@ -191,6 +191,9 @@ int  DX11_TargetWidth(const DX11Device& dev);
 int  DX11_TargetHeight(const DX11Device& dev);
 void DX11_SetAuxiliaryTargetSize(DX11Device& dev, int w, int h);
 void DX11_ApplyGpuViewport(DX11Device& dev);
+// The game picture inside the screen: a 4:3 menu on a wider display sits in the middle, black at the sides.
+int DX11_PictureX(const DX11Device& dev);
+int DX11_PictureW(const DX11Device& dev);
 void DX11_UpdateScreenCB(DX11Device& dev);
 // Mark the screen constants stale; DX11_FlushScreenCB uploads them if so.
 inline void DX11_MarkScreenCBDirty(DX11Device& dev) { dev.screenCbDirty = true; }

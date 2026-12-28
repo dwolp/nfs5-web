@@ -30,6 +30,8 @@ void guest_fair_yield(void);
 #define GSZ ((uint64_t)GUEST_END)
 #else
 extern uint8_t *g_mem;
+/* native: guest pointers (heap, stacks) end below the COM bridge addresses at 0xE0000000 */
+#define GUEST_END 0xE0000000u
 /* The whole 32-bit guest address space is reserved as PROT_NONE; the regions
  * in use are made RW with mem_commit. A bad guest access then becomes a
  * diagnosable signal instead of crashing the host.                       */

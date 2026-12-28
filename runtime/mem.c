@@ -83,8 +83,18 @@ void mem_fault_handler_install(void){ }
  * runs on the faulting thread's own stack (no sigaltstack on Windows; a
  * stack overflow gets its guard-page reserve). */
 #include <windows.h>
+int g_mem_low = 0;                       /* 1: guest address == host address */
 void mem_init(void){
-    if (g_mem) return;
+    static int done; if (done) return; done = 1;
+    /* The code of runtime/ext reads game addresses as plain pointers, as the browser build may (guest address ==
+     * linear address).  The same holds here with the guest at host address 0: everything it commits lies in
+     * 64 KB .. KUSER_SHARED_DATA (0x7FFE0000), free in a fresh 64-bit process (high-entropy ASLR). */
+    if (!getenv("NFS5_HIGHMEM") && VirtualAlloc((void *)0x10000, 0x7FFE0000u - 0x10000u, MEM_RESERVE, PAGE_NOACCESS) == (void *)0x10000){
+        g_mem = 0; g_mem_low = 1;
+        fprintf(stderr, "mem: guest memory at its own addresses\n");
+        return;
+    }
+    fprintf(stderr, "mem: low addresses not free (%lu), the changed opponents AI may fault\n", GetLastError());
     g_mem = VirtualAlloc(0, (SIZE_T)GSZ, MEM_RESERVE, PAGE_NOACCESS);
     if (!g_mem){ fprintf(stderr, "VirtualAlloc 4GB reserve failed (%lu)\n", GetLastError()); exit(1); }
 }
@@ -92,6 +102,8 @@ void mem_commit(uint32_t addr, uint32_t size){
     uint64_t lo = addr & ~0x3FFFull;
     uint64_t hi = ((uint64_t)addr + size + 0x3FFF) & ~0x3FFFull;
     if (hi > 0x100000000ull) hi = 0x100000000ull;
+    if (g_mem_low && lo < 0x10000u) lo = 0x10000u;          /* the first 64 KB stay unmapped */
+    if (hi <= lo) return;
     if (!VirtualAlloc(g_mem + lo, (SIZE_T)(hi - lo), MEM_COMMIT, PAGE_READWRITE)){
         fprintf(stderr, "mem_commit 0x%08x+%u failed (%lu)\n", addr, size, GetLastError()); exit(1);
     }

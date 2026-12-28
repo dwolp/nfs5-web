@@ -90,9 +90,43 @@ static void *guest_main_thread(void *unused){
 static DWORD WINAPI ticklog_thread(LPVOID u){ (void)u; for (;;){ Sleep(2000);
     fprintf(stderr, "[ticklog] tick %u  ms %u%c", *(uint32_t*)(g_mem + 0x6b7c7cu), *(uint32_t*)(g_mem + 0x6b7c40u), 10); } }
 
+/* Started without arguments (a double-click): everything is beside the program.  engine\\PORSCHE.EXE is the patched
+ * program image, game\\ the user's own game folder (only read), save\\ what the game writes, settings.ini the display,
+ * log\\ the last run's log. */
+static char g_app_exe[MAX_PATH + 32], g_app_root[MAX_PATH + 32];
+static int app_layout(void){
+    char dir[MAX_PATH], p[MAX_PATH + 32];
+    if (!GetModuleFileNameA(0, dir, sizeof dir)) return 0;
+    char *s = strrchr(dir, '\\'); if (!s) return 0; *s = 0;
+    snprintf(g_app_exe, sizeof g_app_exe, "%s\\engine\\PORSCHE.EXE", dir);
+    snprintf(g_app_root, sizeof g_app_root, "%s\\game\\", dir);
+    for (char *q = g_app_root; *q; q++) if (*q == '\\') *q = '/';
+    if (GetFileAttributesA(g_app_exe) == INVALID_FILE_ATTRIBUTES || GetFileAttributesA(g_app_root) == INVALID_FILE_ATTRIBUTES){
+        MessageBoxA(0, "The folders \"engine\" and \"game\" must be beside this program.", "Porsche Unleashed", MB_ICONERROR);
+        exit(1); }
+    snprintf(p, sizeof p, "%s\\save", dir); CreateDirectoryA(p, 0); if (!getenv("NFS5_SAVEDIR")) _putenv_s("NFS5_SAVEDIR", p);
+    snprintf(p, sizeof p, "%s\\log", dir); CreateDirectoryA(p, 0); if (!getenv("DX11Z_OUT")) _putenv_s("DX11Z_OUT", p);
+    snprintf(p, sizeof p, "%s\\log\\log.txt", dir); freopen(p, "w", stderr);
+    snprintf(p, sizeof p, "%s\\settings.ini", dir);
+    if (GetFileAttributesA(p) == INVALID_FILE_ATTRIBUTES){
+        FILE *f = fopen(p, "w");
+        if (f){ fputs("; Porsche Unleashed, native Windows build\n"
+                      "[display]\n"
+                      "; borderless = full screen, windowed = a window of width x height\n"
+                      "mode=borderless\n"
+                      "; 0 = the desktop's size\nwidth=0\nheight=0\n"
+                      "; 1 = wait for the screen (smooth), 0 = as fast as possible\nvsync=1\n"
+                      "; edge smoothing: 1, 2, 4 or 8\nmsaa=4\n"
+                      "; 0 = races in 4:3\nwidescreen=1\n", f); fclose(f); } }
+    if (!getenv("DX11Z_INI")) _putenv_s("DX11Z_INI", p);
+    if (!getenv("ALARM")) _putenv_s("ALARM", "0");              /* no time limit */
+    return 1;
+}
+
 int main(int argc, char **argv){
-    const char *exe = argc > 1 ? argv[1] : "PORSCHE.EXE";
-    const char *root = argc > 2 ? argv[2] : exe;
+    const int app = argc == 1 && app_layout();
+    const char *exe = argc > 1 ? argv[1] : app ? g_app_exe : "PORSCHE.EXE";
+    const char *root = argc > 2 ? argv[2] : app ? g_app_root : exe;
     setvbuf(stderr, 0, _IONBF, 0);
     _set_fmode(_O_BINARY);                  /* the runtime's open()/fopen() are POSIX: no CRLF or ^Z translation */
     /* 1 ms timer resolution, as the game had on Windows 9x/XP (its loader

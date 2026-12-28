@@ -110,12 +110,13 @@ static void ApplyClip() {
     if (!g_dx.context || !g_clipValid) return;
     int lw = g_dx.logicalW > 0 ? g_dx.logicalW : 1;
     int lh = g_dx.logicalH > 0 ? g_dx.logicalH : 1;
-    int gw = DX11_TargetWidth(g_dx) > 0 ? DX11_TargetWidth(g_dx) : lw;
+    int gw = DX11_PictureW(g_dx) > 0 ? DX11_PictureW(g_dx) : lw;
+    const LONG px = DX11_PictureX(g_dx);
     int gh = DX11_TargetHeight(g_dx) > 0 ? DX11_TargetHeight(g_dx) : lh;
     D3D11_RECT r;
-    r.left   = (LONG)((long long)g_clip[0] * gw / lw);
+    r.left   = (LONG)((long long)g_clip[0] * gw / lw) + px;
     r.top    = (LONG)((long long)g_clip[1] * gh / lh);
-    r.right  = (LONG)((long long)g_clip[2] * gw / lw);
+    r.right  = (LONG)((long long)g_clip[2] * gw / lw) + px;
     r.bottom = (LONG)((long long)g_clip[3] * gh / lh);
     g_dx.context->RSSetScissorRects(1, &r);
 }

@@ -13,15 +13,15 @@ OPT="${OPT:--O2}"
 OUT="${NATIVE:-out/native}"; mkdir -p "$OUT/gen" "$OUT/rt"
 export CC OPT OUT GEN
 # lifted code: rebuilt only when the C is newer than its object
-ls $GEN/*.c | xargs -P "${JOBS:-16}" -I{} sh -c 'o="$OUT/gen/$(basename {} .c).o"; [ "$o" -nt "{}" ] || "$CC" $OPT -g1 -c -w -Iruntime -I$GEN "{}" -o "$o" || echo "FAILED: {}"'
-RT="win32 win32_ext fileio mem heap dispatch module genexec lifecycle debug watchdog sha256 res modheap pu_stubs pu_hooks nettest pu_com pu_imports thrash_hle pu_ext pu_interp pu_cube pu_paint pu_text pu_cars pu_net pu_pur pu_career pu_demo pu_parts pu_wing pu_rims pu_lemans pu_night"
+ls $GEN/*.c | xargs -P "${JOBS:-16}" -I{} sh -c 'o="$OUT/gen/$(basename {} .c).o"; [ "$o" -nt "{}" ] || "$CC" $OPT -g1 -c -w -fno-delete-null-pointer-checks -Iruntime -I$GEN "{}" -o "$o" || echo "FAILED: {}"'
+RT="win32 win32_ext fileio mem heap dispatch module genexec lifecycle debug watchdog sha256 res modheap pu_stubs pu_hooks nettest pu_com pu_imports thrash_hle pu_ext pu_interp pu_cube pu_paint pu_text pu_cars pu_net pu_pur pu_career pu_demo pu_parts pu_wing pu_rims pu_lemans pu_night pu_nlook pu_fireworks pu_ghost pu_probe pu_lobby pu_daytime pu_online pu_lastcar pu_netrace"
 pids=""
 for f in $RT; do
-  "$CC" $OPT -g -c -w -include win/posix_compat.h -Iruntime -I$GEN "runtime/$f.c" -o "$OUT/rt/$f.o" & pids="$pids $!"
+  "$CC" $OPT -g -c -w -fno-delete-null-pointer-checks -include win/posix_compat.h -Iruntime -I$GEN "runtime/$f.c" -o "$OUT/rt/$f.o" & pids="$pids $!"
 done
-for f in runtime/ext/*.cpp; do "${CC%clang}clang++" -std=c++17 $OPT -g -fno-exceptions -fno-rtti -w -c "$f" -o "$OUT/rt/ext_$(basename "$f" .cpp).o" & pids="$pids $!"; done
+for f in runtime/ext/*.cpp; do "${CC%clang}clang++" -std=c++17 $OPT -g -fno-exceptions -fno-rtti -w -fno-delete-null-pointer-checks -c "$f" -o "$OUT/rt/ext_$(basename "$f" .cpp).o" & pids="$pids $!"; done
 for f in runtime/win/*.c; do
-  "$CC" $OPT -g -c -w -include win/posix_compat.h -Iruntime -I$GEN "$f" -o "$OUT/rt/win_$(basename "$f" .c).o" & pids="$pids $!"
+  "$CC" $OPT -g -c -w -fno-delete-null-pointer-checks -include win/posix_compat.h -Iruntime -I$GEN "$f" -o "$OUT/rt/win_$(basename "$f" .c).o" & pids="$pids $!"
 done
 for p in $pids; do wait "$p" || { echo "runtime compile error"; exit 1; }; done
 # WEB2: the THRASH renderer (dx11z core, C++); RENDER=0 builds the headless program
@@ -33,7 +33,7 @@ if [ "${RENDER:-1}" != 0 ]; then
   for f in renderer/*.cpp renderer/dx11z/*.cpp; do
     o="$OUT/r/$(basename "$f" .cpp).o"
     if [ ! "$o" -nt "$f" ] || [ -n "$(find renderer -name '*.h' -newer "$o" 2>/dev/null | head -1)" ]; then
-      "$CXX" -std=c++17 $OPT -g1 -c -w -Irenderer "$f" -o "$o" & pids="$pids $!"
+      "$CXX" -std=c++17 $OPT -g1 -c -w -fno-delete-null-pointer-checks -Irenderer "$f" -o "$o" & pids="$pids $!"
     fi
   done
   for p in $pids; do wait "$p" || { echo "renderer compile error"; exit 1; }; done
@@ -43,3 +43,10 @@ if [ "${RENDER:-1}" != 0 ]; then
 fi
 "$CC" $OPT -g -o "$EXE" "$OUT"/gen/*.o "$OUT"/rt/*.o $LIBS -Wl,--stack,16777216 -Wl,--error-limit=0 2>&1 | tee out/link.log
 echo "link OK -> $EXE"
+# the double-click program: no console, the game's icon (APP=<exe> ICON=<ico>)
+if [ -n "$APP" ]; then
+  RES=""
+  if [ -n "$ICON" ]; then echo "1 ICON \"$ICON\"" > "$OUT/app.rc"; "${CC%x86_64-w64-mingw32-clang*}x86_64-w64-mingw32-windres" "$OUT/app.rc" -O coff -o "$OUT/app_icon.o"; RES="$OUT/app_icon.o"; fi
+  "$CC" $OPT -o "$APP" "$OUT"/gen/*.o "$OUT"/rt/*.o $RES $LIBS -mwindows -Wl,--stack,16777216
+  echo "app OK -> $APP"
+fi

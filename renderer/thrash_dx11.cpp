@@ -176,8 +176,8 @@ static void PrepareIni() {
     strcpy(slash + 1, "dx11z.ini");
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
         if (FILE* f = fopen(path, "w")) {
-            fputs("; nfs5-web native renderer (dx11z core). Written once with defaults.\n"
-                  "[display]\nmode=windowed\nwidth=1280\nheight=960\nvsync=1\nmsaa=1\n", f);
+            fputs("; nfs5-web native renderer (dx11z core). Written once with defaults.\n; mode=windowed with width and height gives a window; width=0 height=0 is the desktop size\n"
+                  "[display]\nmode=borderless\nwidth=0\nheight=0\nvsync=1\nmsaa=4\nwidescreen=1\n", f);
             fclose(f);
         }
     }
@@ -189,6 +189,8 @@ static void PrepareIni() {
 extern "C" {
 void guest_wait_begin(void);
 void guest_wait_end(void);
+void pu_race_menu_point(int* x, int* y);   // pu_ext.c: the race's menus take the mouse in the HUD layout's space
+void pad_init(void);          // runtime/win/pad_xinput.c
 
 // THRASH_init: the device on a new host window; the game's own size states.
 int r_init(int w, int h) {
@@ -235,6 +237,7 @@ int r_init(int w, int h) {
     State_SetDirect(THRASH_STATE_SCREEN_HEIGHT, h);
     DX11_SetPresentInterval(ReadDisplayIniInt("vsync", 1));
     fprintf(stderr, "[dx11] init: GPU %dx%d, logical %dx%d\n", g_dx.width, g_dx.height, g_dx.logicalW, g_dx.logicalH);
+    pad_init();
     PumpHostWindow();
     return 1;
 }
@@ -252,6 +255,15 @@ void r_setvideomode(int w, int h, int bpp) {
     g_dx.gameVideoW = w;
     g_dx.gameVideoH = h;
     if (g_dx.initialized) DX11_SetLogicalSize(g_dx, w, h);
+}
+
+// the race's screen (thrash_hle.c thrash_race_mode): 960 lines in the display's shape, drawn at the display's own
+// resolution; [display] widescreen=0 keeps 4:3
+int r_window_mode(int* w, int* h) {
+    if (g_dx.width <= 0 || g_dx.height <= 0) return 0;
+    int rw = ReadDisplayIniInt("widescreen", 1) ? (int)(960LL * g_dx.width / g_dx.height) & ~7 : 1280;
+    *w = rw < 1280 ? 1280 : rw > 3416 ? 3416 : rw; *h = 960;
+    return 1;
 }
 
 void r_setstate(int id, int value) { State_Set(id, value); }
@@ -552,7 +564,7 @@ void host_mouse_state(int32_t* dx, int32_t* dy, uint32_t* buttons) {
     *dx = g_mx - lx; *dy = g_my - ly; lx = g_mx; ly = g_my;
     *buttons = g_mbtn;
 }
-void metal_get_cursor(int* x, int* y) { *x = g_mx; *y = g_my; }
+void metal_get_cursor(int* x, int* y) { *x = g_mx; *y = g_my; pu_race_menu_point(x, y); }
 // called by the runtime's PeekMessage/GetMessage (GIL held): host messages
 // in, the guest window's key messages out into its queue
 void win32_post_message(uint32_t m, uint32_t wp, uint32_t lp);
@@ -578,7 +590,13 @@ void kbd_pump(void) {
         case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: g_mbtn |= 1; break; case WM_LBUTTONUP: g_mbtn &= ~1u; break;
         case WM_RBUTTONDOWN: g_mbtn |= 2; break; case WM_RBUTTONUP: g_mbtn &= ~2u; break;
         case WM_MBUTTONDOWN: g_mbtn |= 4; break; case WM_MBUTTONUP: g_mbtn &= ~4u; break; }
-        win32_post_message(e.m, e.w, e.l);
+        uint32_t lp = e.l;
+        if (e.m >= WM_MOUSEMOVE && e.m <= WM_MOUSEWHEEL) {
+            int px = (int)(e.l & 0xFFFF), py = (int)(e.l >> 16);
+            pu_race_menu_point(&px, &py);
+            lp = (uint32_t)(px & 0xFFFF) | ((uint32_t)py << 16);
+        }
+        win32_post_message(e.m, e.w, lp);
         if (getenv("KBDLOG")) fprintf(stderr, "[kbd] -> guest queue msg 0x%x wp 0x%x lp 0x%x (frame %ld)\n", e.m, e.w, e.l, g_frames);
     }
 }
