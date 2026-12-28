@@ -131,6 +131,18 @@ struct CopAiConfig {
     // it turns back and drives flat out against the race at the first racer coming, braking so that
     // it stops rb_setup_m before it, and sets up the roadblock there (needs encounter=1).
     bool lagBack = true;
+    // The human racer stays the police's business: the focus_cops nearest cops within focus_m chase it whichever racer the stock
+    // AI gave them, and while it is wanted keep_cops of them (one more after a minute) are kept within keep_m: the cop farthest
+    // from every racer comes back out of sight, in turn behind it at its speed and ahead of it. An escape stays possible: none
+    // comes more often than every keep_gap_s, and none for the grace time after an escape.
+    int focusCops = 3;
+    float focusM = 400.0f;
+    int keepCops = 2;             // 0 = off
+    float keepM = 250.0f;
+    float keepWaitS = 4.0f;       // fewer than that near for this long ...
+    float keepGapS = 14.0f;
+    float keepBehindM = 130.0f;
+    float keepAheadM = 380.0f;
     // An AI racer (puppet) that hits an encounter cop faster than ai_crash_kmh is wrecked for
     // ai_crash_s (+42C), as a car on real physics would be; 0 = off (the player is never touched).
     float aiCrashKmh = 0.0f;
@@ -189,4 +201,5 @@ void CopAi_PullOver(int car);
 int CopAi_LastSwapTick();         // sim tick of the last change-cop-car swap (its jump is not a reset)      // steer a stopping (puppet) car to the race's right-hand roadside
 bool CopAi_Wanted();
 bool CopAi_LagBack();               // lagging cops drive back to block (the arrest limit follows it)
+int CopAi_Target(int car);          // the car this cop chases now (0 = none)
 bool CopAi_Install();

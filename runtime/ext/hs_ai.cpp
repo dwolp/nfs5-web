@@ -591,6 +591,17 @@ void sandStep(uint8_t *car) {
 
 } // namespace
 
+// The profile is what the car really can do, and the game multiplies the target by the driver's skill (+EA0, 0.6 to 0.85) afterwards:
+// made for the stock cars' generous tables, on a true profile that is a rival a third too slow. Keep part of the handicap only
+// (HSAI_SKILL, default 0.25: a 0.7 driver does 0.925 of the profile).
+static float skillComp(const uint8_t *car) {
+    static float k = -1.0f;
+    if (k < 0.0f) { const char *e = getenv("HSAI_SKILL"); k = e && *e ? (float)atof(e) : 0.25f; }
+    const float s = *(const float *)(car + 0xEA0);
+    if (!(s > 0.3f && s < 1.0f)) return 1.0f;
+    return (1.0f - (1.0f - s) * k) / s;
+}
+
 extern "C" void hs_ai_init(uint8_t *mem) { g_m = mem; }
 
 extern "C" void hs_ai_set_converted(int converted) {
@@ -610,7 +621,7 @@ extern "C" void hs_ai_target(uint8_t *car, int idx, float idxf) {
     const float traceIn = *target;
     const bool endu = enduTarget(car, idx, idxf, target);
     const bool prof = !endu && profiled(car);
-    if (prof) *target = g_profile[*(const int16_t *)(car + 8)] * carScaleOf(car);
+    if (prof) *target = g_profile[*(const int16_t *)(car + 8)] * carScaleOf(car) * skillComp(car);
     if (g_refState == 1 && g_converted && idx >= 0 && idx < 40 && !prof && !endu) {
         const uint32_t record = *(const uint32_t *)(car + 0x764);
         if (record && refClampCar(record)) {

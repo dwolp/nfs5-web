@@ -997,7 +997,7 @@ float BrakeTo(float free, float vr) {
 }
 
 // Lagging cop (PUR9 design). True while it drives its own way.
-bool LagDrive(const Slices& sl, CopState& cs, int C, int idx, int tick, float topSpeed, float aLat) {
+bool LagDrive(const Slices& sl, CopState& cs, int C, int idx, int tick, float topSpeed, float aLat, float along) {
     const int rd = RaceDirAt(sl, Rd<int16_t>(C, 8));
     const int n = *(const int*)(uintptr_t)kPerpCount;
     float nearest = 1e9f;                       // straight-line distance of the nearest racer
@@ -1020,7 +1020,9 @@ bool LagDrive(const Slices& sl, CopState& cs, int C, int idx, int tick, float to
     int want = 0;
     if (nearest > limit) {
         // circuit with patrols: no U-turn against the race, the field comes round to it
-        if (sl.ring) want = (g_cfg.lagBack || !(g_cfg.circuitSpread && g_cfg.patrolKmh > 0.0f)) ? 2 : 4;
+        // behind its target by less than half a lap: after it, not the long way round
+        if (sl.ring && along * (float)rd < 0.0f) want = 1;
+        else if (sl.ring) want = (g_cfg.lagBack || !(g_cfg.circuitSpread && g_cfg.patrolKmh > 0.0f)) ? 2 : 4;
         else want = allBehind ? 3 : 1;          // 3: ahead of every racer on a sprint -> wait
     }
     if (cs.lag == 2 && coming && !g_cfg.lagBack) want = 3;   // driving back, met the field (lag_back: the encounter)
@@ -1294,11 +1296,120 @@ int AttendTarget(int C) {
     return best;
 }
 
+// The human racer (0 = none, or it is out of the race), if the police wants it.
+int HumanRacer(PursuitState* ps) {
+    const int n = *(const int*)(uintptr_t)kPerpCount;
+    for (int i = 0; i < n && i < CARS_MAX; ++i) {
+        const int R = *(const int*)(uintptr_t)(kPerps + 4 * i);
+        if (!R || !(Rd<uint32_t>(R, 0x52C) & 4) || (Rd<uint32_t>(R, 0x52C) & 0x200) || Rd<int>(R, 0xB50) != 0) continue;
+        if (PursuitRules_Get(Rd<int>(R, 0x520), ps) && !ps->arrested) return R;
+    }
+    return 0;
+}
+int HumanWanted(PursuitState* ps) {
+    const int H = HumanRacer(ps);
+    return H && ps->wanted ? H : 0;
+}
+float CarDist(int a, int b) {
+    const float* p = (const float*)(uintptr_t)(a + 0x330);
+    const float* q = (const float*)(uintptr_t)(b + 0x330);
+    return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[2] - q[2]) * (p[2] - q[2]));
+}
+// The human, if cop C is one of the focus_cops nearest to it within focus_m; else 0.
+int FocusTarget(int C) {
+    PursuitState ps;
+    if (g_cfg.focusCops <= 0) return 0;
+    const int H = HumanWanted(&ps);
+    if (!H) return 0;
+    const float d = CarDist(C, H);
+    if (d > g_cfg.focusM) return 0;
+    int nearer = 0;
+    const int n = *(const int*)(uintptr_t)kCopCount;
+    for (int i = 0; i < n && i < CARS_MAX; ++i) {
+        const int o = *(const int*)(uintptr_t)(kCopList + 4 * i);
+        if (o && o != C && Rd<uint8_t>(o, 0x7F) && CarDist(o, H) < d) ++nearer;
+    }
+    return nearer < g_cfg.focusCops ? H : 0;
+}
+
+// Keep the pursuit of the human alive (CopAiConfig::keepCops).
+int g_keepLow = -1, g_keepLast = -100000;
+unsigned g_keepN = 0;
+void KeepUp(const Slices& sl, int tick) {
+    if (g_cfg.keepCops <= 0 || tick % 16) return;
+    if (tick < g_keepLast) { g_keepLast = -100000; g_keepLow = -1; }
+    PursuitState ps;
+    const int H = HumanRacer(&ps);
+    const float vh = H ? std::fabs(Rd<float>(H, 0xEC0)) : 0.0f;
+    // not in a pursuit (yet, or after a ticket or an escape): with no police about for a while, a patrol car turns up ahead
+    const bool calm = H && !ps.inPursuit;
+    if (!H || ps.pullingOver || vh < 12.0f || (calm && (tick < kGoTick + 12 * 64 || ps.lastEventAgoS < 12.0f))) { g_keepLow = -1; return; }
+    const int n = *(const int*)(uintptr_t)kCopCount, np = *(const int*)(uintptr_t)kPerpCount;
+    const int hs = Rd<int16_t>(H, 8), rd = RaceDirAt(sl, hs);
+    int near = 0, pick = 0;
+    float far = g_cfg.keepM + 50.0f;
+    for (int i = 0; i < n && i < CARS_MAX; ++i) {
+        const int C = *(const int*)(uintptr_t)(kCopList + 4 * i);
+        if (!C || !Rd<uint8_t>(C, 0x7F)) continue;
+        const float d = CarDist(C, H);
+        if (d < (calm ? 500.0f : g_cfg.keepM)) { ++near; continue; }
+        float m = d;                                    // no racer sees it go
+        for (int k = 0; k < np && k < CARS_MAX; ++k) {
+            const int R = *(const int*)(uintptr_t)(kPerps + 4 * k);
+            if (R && R != H) { const float e = CarDist(C, R); if (e < 100.0f) m = 0.0f; }
+        }
+        // one that waits a little way ahead is about to be met
+        const float b = RouteBehind(sl, Rd<int16_t>(C, 8), rd, hs, 700.0f);
+        if (b >= 0.0f) m = 0.0f;
+        if (m > far) { far = m; pick = C; }
+    }
+    if (near >= (calm ? 1 : g_cfg.keepCops + (ps.pursuitS > 60.0f ? 1 : 0))) { g_keepLow = -1; return; }
+    if (g_keepLow < 0) g_keepLow = tick;
+    if (!pick || tick - g_keepLow < (int)((calm ? 2.0f : 1.0f) * g_cfg.keepWaitS * 64) || tick - g_keepLast < (int)(g_cfg.keepGapS * 64)) return;
+    const bool ahead = calm || (near > 0 && (g_keepN & 1));       // the first one always comes from behind
+    const int way = ahead ? rd : -rd;
+    float walked = 0.0f;
+    int j = RouteWalk(sl, hs, way, ahead ? g_cfg.keepAheadM : g_cfg.keepBehindM, &walked);
+    if (walked < 100.0f) return;                        // the end of a sprint
+    const float lat = DriveLat(sl, j);
+    float fx, fz;
+    Forward(sl, j, fx, fz);
+    const float* c = sl.Centre(j);
+    const float q[3] = { c[0] + fz * lat, c[1], c[2] - fx * lat };
+    const int nCars = *(const int*)(uintptr_t)kCarCountA;
+    for (int i = 0; i < nCars && i < CARS_MAX; ++i) {
+        const int o = *(const int*)(uintptr_t)(kCarTable + 4 * i);
+        if (!o || o == pick) continue;
+        const float* p = (const float*)(uintptr_t)(o + 0x330);
+        const float e = std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[2] - q[2]) * (p[2] - q[2]));
+        if (e < (o == H ? 90.0f : 12.0f)) return;       // a hairpin brings the place in sight, or a car stands there
+    }
+    const int idx = Rd<int>(pick, 0x520), jd = RaceDirAt(sl, j);
+    if (idx < 0 || idx >= CARS_MAX) return;
+    g_dir[idx].ambush = 0;
+    g_dir[idx].grid = false;
+    CopState& cs = g_cops[idx];
+    cs.enc = 0; cs.lag = 0; cs.roadblock = false; cs.dir = jd; cs.pendingDir = 0; cs.rdirSeen = jd;
+    Wr<int>(pick, 0x540, 0);
+    Wr<int>(pick, 0x42C, 0);
+    PlaceAt(sl, pick, j, lat, false, jd);
+    const float v = calm ? g_cfg.patrolKmh / 3.6f : ahead ? 0.45f * vh : vh + 3.0f;
+    float* vel = (float*)(uintptr_t)(pick + 0x33C);
+    vel[0] = fx * (float)jd * v; vel[1] = 0.0f; vel[2] = fz * (float)jd * v;
+    g_keepLast = tick;
+    g_keepLow = -1;
+    ++g_keepN;
+    if (g_cfg.log && g_keepN <= 60)
+        Log("PUR15 reinforcement: cop car %d comes %.0f m %s car %d at %.0f km/h (was %.0f m away, %d near), tick %d", idx, (double)walked,
+            ahead ? "ahead of" : "behind", Rd<int>(H, 0x520), (double)(v * 3.6f), (double)far, near, tick);
+}
+
 void Govern(int S) {
     const int C = Rd<int>(S, 0x04);
     int T = Rd<int>(S, 0x48);
     if (!C || !T || C == T) return;
     if (const int held = AttendTarget(C)) T = held;     // stay with a racer being pulled over
+    else if (const int human = DirectorOn() ? FocusTarget(C) : 0) T = human;
     const int idx = Rd<int>(C, 0x520);
     if (idx < 0 || idx >= CARS_MAX) return;
     const int A = *(const int*)(uintptr_t)(kAiObjects + 4 * idx);
@@ -1436,7 +1547,7 @@ void Govern(int S) {
     aLat = Clamp(aLat, 4.0f, 25.0f);
     if (g_cfg.dumpCaps && !g_capsDumped) { g_capsDumped = true; DumpCaps(sl, aLat); }
     if (DirectorOn() && Encounter(sl, cs, C, idx, T, tick, aLat)) { cs.setpoint = std::fabs(Rd<float>(C, 0xEB8)); return; }
-    if (DirectorOn() && LagDrive(sl, cs, C, idx, tick, topSpeed, aLat)) return;
+    if (DirectorOn() && LagDrive(sl, cs, C, idx, tick, topSpeed, aLat, along)) return;
     const float z = along * dir;                       // + = cop ahead along its direction
     const float tlat = Rd<float>(T, 0xED0), clat = Rd<float>(C, 0xED0);
     if (cs.tlatTick >= 0 && tick > cs.tlatTick && tick - cs.tlatTick < 32) {
@@ -2282,6 +2393,7 @@ void PursuitRaceTick() {
     }
     Slices sl;
     if (!GetSlices(sl)) return;
+    KeepUp(sl, tick);
     const int n = *(const int*)(uintptr_t)kCopCount;
     for (int i = 0; i < n && i < CARS_MAX; ++i) {
         const int C = *(const int*)(uintptr_t)(kCopList + 4 * i);
@@ -2383,6 +2495,12 @@ void CopAi_Tick() {
 
 void CopAi_Configure(const CopAiConfig& cfg) { g_cfg = cfg; }
 bool CopAi_Wanted() { return g_cfg.enabled; }
+int CopAi_Target(int car) {
+    const int idx = Rd<int>(car, 0x520);
+    if (idx < 0 || idx >= CARS_MAX || g_cops[idx].car != car) return 0;
+    const int t = *(const int*)(uintptr_t)kSimTick - g_cops[idx].lastTick;
+    return t >= 0 && t <= 16 ? g_cops[idx].target : 0;
+}
 bool CopAi_LagBack() { return g_cfg.enabled && g_cfg.encounter && g_cfg.lagBack; }
 
 // The puppet's lane planner (00402A40) takes the lateral target +1078 only when the lane test

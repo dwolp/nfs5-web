@@ -11,6 +11,9 @@
 static const char kIni[] =
 #ifndef __wasm__      // the native build ships no sound files of its own: the game's siren (SND_coll.bnk), no police radio
     "siren_bank=0\n" "siren_region=0\n" "radio2=0\n"
+    // police that keeps up (the browser version's values: power, speed and grip 1.2 / 1.2 / 1.25, one car behind the grid)
+    "boost_power=2.5\n" "boost_speed=1.4\n" "lag_speed=1.4\n" "chase_power=1.8\n" "chase_grip=1.4\n" "far_grip=1.7\n"
+    "circuit_grid=2\n"
 #endif
     "cop_ai=1\n" "rules=1\n" "fx=1\n" "quick_race=0\n" "hp_menu=1\n" "eight_cars=1\n" "perf=0\n"
     "hud_dx=0\n" "hud_dy=0\n" "hud_line=20\n" "circuit_spread=1\n" "circuit_grid=1\n" "patrol_kmh=70\n"
@@ -141,6 +144,11 @@ extern "C" void pur_init(void) {
         f("ai_crash_kmh", ca.aiCrashKmh);  f("ai_crash_s", ca.aiCrashS);
         f("converge_m", ca.convergeM);     f("attend_m", ca.attendM);
         f("respawn_behind_m", ca.respawnBehindM);
+        ca.focusCops = ReadIniInt("pursuit", "focus_cops", ca.focusCops);
+        ca.keepCops = ReadIniInt("pursuit", "keep_cops", ca.keepCops);
+        f("focus_m", ca.focusM);           f("keep_m", ca.keepM);
+        f("keep_wait_s", ca.keepWaitS);    f("keep_gap_s", ca.keepGapS);
+        f("keep_behind_m", ca.keepBehindM); f("keep_ahead_m", ca.keepAheadM);
         f("lag_m", ca.lagM);
         f("lag_exit_m", ca.lagExitM);
         f("lag_speed", ca.lagSpeed);

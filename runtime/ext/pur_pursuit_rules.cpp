@@ -333,7 +333,9 @@ void TickPerp(int car, uint32_t tick) {
             if (d < dmin) dmin = d;
             continue;
         }
-        if (!A || Rd<int>(A, 0x0C) != 4 || Rd<int>(A, 0x58) != P) continue;
+        if (!A || Rd<int>(A, 0x0C) != 4) continue;
+        const int goal = CopAi_Target(cop);              // the cop AI may have picked another racer than the stock one
+        if (goal ? goal != car : Rd<int>(A, 0x58) != P) continue;
         ++chasing;
         const float d = Dist(cop, car);
         if (d < dmin) dmin = d;
