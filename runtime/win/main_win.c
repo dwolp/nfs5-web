@@ -120,6 +120,9 @@ static int app_layout(void){
                       "; 0 = races in 4:3\nwidescreen=1\n", f); fclose(f); } }
     if (!getenv("DX11Z_INI")) _putenv_s("DX11Z_INI", p);
     if (!getenv("ALARM")) _putenv_s("ALARM", "0");              /* no time limit */
+    /* the intro films (EArts-av, inPC-av) never show a picture and the game waits for them for ever; the browser build
+     * leaves the files out */
+    if (!getenv("NFS5_ARGS")) _putenv_s("NFS5_ARGS", "nointromovies=1");
     return 1;
 }
 
