@@ -253,7 +253,18 @@ void sub_00451710(CPU *restrict c){
 #include "cpu.h"
 #include "decls.h"
 void sub_004d15e0(CPU *restrict c){ sub_004d15e0_orig(c); }
-void sub_00460290(CPU *restrict c){ sub_00460290_orig(c); }
+/* as above: the flare's reference is not taken while the sun is off the screen */
+static int sun_on_screen(uint32_t sun){
+    const float x = MRF32(sun + 0x12C), y = MRF32(sun + 0x130), w = (float)(int32_t)MR32(0x00619784u), h = (float)(int32_t)MR32(0x00619788u);
+    return x >= 3.0f && y >= 3.0f && x <= w - 3.0f && y <= h - 3.0f;
+}
+void sub_00460290(CPU *restrict c){
+    const uint32_t sun = c->ecx;
+    const int off = sun && MR32(sun + 0x144) == 0 && !sun_on_screen(sun);
+    if (off) MR32(sun + 0x144) = 3;
+    sub_00460290_orig(c);
+    if (off) MR32(sun + 0x144) = 0;
+}
 void sub_00460460(CPU *restrict c){ sub_00460460_orig(c); }
-void sub_00451710(CPU *restrict c){ MR32(0x00460458u) = MR32(0x00619784u); sub_00451710_orig(c); }
+void sub_00451710(CPU *restrict c){ MR32(0x00460458u) = MR32(0x00619788u) * 4u / 3u; sub_00451710_orig(c); }   /* round on a wide screen, as above */
 #endif

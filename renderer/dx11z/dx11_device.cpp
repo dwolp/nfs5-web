@@ -1,5 +1,6 @@
 #include "perf.h"
 #include "dx11_device.h"
+#include "bloom.h"
 #include "dx11_shaders.h"
 #include "dx11_state.h"
 #include "materials.h"
@@ -253,7 +254,16 @@ static bool CreateStates(DX11Device& dev) {
     sd.MaxAnisotropy = 1;
     dev.device->CreateSamplerState(&sd, &dev.samplerPoint);
 
+    // BLOOM1: the glow target (slot 1) keeps what an additive draw adds, a see-through one dims it, an opaque one clears it
+    auto glow = [](D3D11_BLEND_DESC& d, D3D11_BLEND src, D3D11_BLEND dst) {
+        d.IndependentBlendEnable = TRUE;
+        auto& g = d.RenderTarget[1];
+        g.BlendEnable = TRUE; g.SrcBlend = src; g.DestBlend = dst; g.BlendOp = D3D11_BLEND_OP_ADD;
+        g.SrcBlendAlpha = D3D11_BLEND_ZERO; g.DestBlendAlpha = D3D11_BLEND_ONE; g.BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        g.RenderTargetWriteMask = 7;
+    };
     D3D11_BLEND_DESC bd = {};
+    glow(bd, D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_ALPHA);
     bd.RenderTarget[0].BlendEnable = TRUE;
     bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
     bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
@@ -265,6 +275,7 @@ static bool CreateStates(DX11Device& dev) {
     dev.device->CreateBlendState(&bd, &dev.blendAlpha);
 
     bd.RenderTarget[0].BlendEnable = FALSE;
+    glow(bd, D3D11_BLEND_ZERO, D3D11_BLEND_ZERO);
     dev.device->CreateBlendState(&bd, &dev.blendOpaque);
 
     // G1: the four grAlphaBlendFunction pairs dx7z selects from state 0x38
@@ -277,6 +288,7 @@ static bool CreateStates(DX11Device& dev) {
     };
     for (int i = 0; i < 4; i++) {
         D3D11_BLEND_DESC md = {};
+        glow(md, i == 1 ? D3D11_BLEND_SRC_ALPHA : D3D11_BLEND_ZERO, i == 1 || i == 3 ? D3D11_BLEND_ONE : D3D11_BLEND_INV_SRC_ALPHA);
         md.RenderTarget[0].BlendEnable = TRUE;
         md.RenderTarget[0].SrcBlend = kBlendPairs[i][0];
         md.RenderTarget[0].DestBlend = kBlendPairs[i][1];
@@ -335,6 +347,7 @@ static bool CreateStates(DX11Device& dev) {
     }
 
     bd.RenderTarget[0].RenderTargetWriteMask = 0;
+    bd.RenderTarget[1].RenderTargetWriteMask = 0;
     if (FAILED(dev.device->CreateBlendState(&bd, &dev.blendNoColor))) return false;
 
     D3D11_RASTERIZER_DESC rd = {};
@@ -373,7 +386,7 @@ static bool CreateStates(DX11Device& dev) {
     }
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 80;   // ScreenConstants: five float4 rows (G1 fog, G12 emissive curve)
+    cbd.ByteWidth = 96;   // ScreenConstants: six float4 rows (G1 fog, G12 emissive curve, BLOOM1 glow)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1043,6 +1056,7 @@ bool DX11_InitPipeline(DX11Device& dev) {
     if (!CompileShaders(dev))     { Log("CompileShaders failed"); return false; }
     if (!Materials_CompileShaders()) Log("MAT7: material shader compile failed (non-fatal)");
     if (!CreateStates(dev))       { Log("CreateStates failed"); return false; }
+    Bloom_Init(dev);
 
     // PERF6 probe: cheap binds cost ~0.1 us each; in a slow launch a driver
     // counter touched by every call sits on a split cache line and each one
@@ -1066,7 +1080,8 @@ bool DX11_InitPipeline(DX11Device& dev) {
             us / (kRounds * 3), us / (kRounds * 3) > 2.0 ? "  ** SLOW LAUNCH (split-lock lottery) **" : "");
     }
 
-    dev.context->OMSetRenderTargets(1, &dev.rtv, dev.dsv);
+    Bloom_BindTargets(dev);
+    Bloom_Clear(dev);
     DX11_ApplyGpuViewport(dev);
 
     dev.context->IASetInputLayout(dev.inputLayout);
@@ -1132,6 +1147,7 @@ void DX11_UpdateScreenCB(DX11Device& dev) {
         data[17] = dev.a2cActive ? 1.0f : 0.0f;
         data[18] = dev.hardCutoutActive ? 1.0f : 0.0f;
         data[19] = dev.sunMaskDraw ? 1.0f : 0.0f;   // MAT16: sun sprite inside a capture
+        data[20] = dev.glowShare; data[21] = data[22] = data[23] = 0.0f;
         dev.context->Unmap(dev.cbScreen, 0);
     }
 }
@@ -1369,7 +1385,16 @@ static void CountDebugPixels(DX11Device& dev) {
     staging->Release();
 }
 
+void DX11_ComposeFinal(DX11Device& dev) {
+    if (dev.composed) return;
+    ClearSideBars(dev);
+    DX11_ResolveToBackbuffer(dev);
+    Bloom_Compose(dev, State_RaceVideoMode());
+    dev.composed = true;
+}
+
 void DX11_ResolveToBackbuffer(DX11Device& dev) {
+    if (dev.composed) return;
     if (!dev.context || dev.msaaSamples <= 1 || !dev.msaaColor || !dev.backbufferRtv) return;
     ID3D11Resource* bb = nullptr;
     dev.backbufferRtv->GetResource(&bb);
@@ -1387,8 +1412,8 @@ void DX11_Present(DX11Device& dev) {
     if (dev.swapChain && !dev.minimized) {
         g_presentCount++;
         Perf_GpuMark(GZ_RESOLVE, false);
-        ClearSideBars(dev);
-        DX11_ResolveToBackbuffer(dev);
+        DX11_ComposeFinal(dev);
+        dev.composed = false;
         Perf_GpuMark(GZ_RESOLVE, true);
         // Opt-in readback of the six software-rendered startup frames. Used to
         // compare the GPU result against loadscrn.fsh independently of shaders.
@@ -1496,7 +1521,7 @@ void DX11_Clear(DX11Device& dev, bool depthOnly) {
     // which marked the whole cube as sun and dimmed all reflections to
     // sun_reflection; clear it to "no sun" instead.
     if (dev.captureAlphaMask) clearColor[3] = 0.0f;
-    if (!depthOnly && dev.rtv) dev.context->ClearRenderTargetView(dev.rtv, clearColor);
+    if (!depthOnly && dev.rtv) { dev.context->ClearRenderTargetView(dev.rtv, clearColor); Bloom_Clear(dev); }
     if (dev.dsv) dev.context->ClearDepthStencilView(dev.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 }
 
@@ -1519,6 +1544,7 @@ void DX11_ResizeIfNeeded(DX11Device& dev, int w, int h) {
     dev.swapChain->GetFullscreenState(&fullscreen, nullptr);
 
     dev.context->OMSetRenderTargets(0, nullptr, nullptr);
+    Bloom_ReleaseTargets(dev);
     SafeRelease(dev.rtv);
     SafeRelease(dev.backbufferRtv);
     SafeRelease(dev.msaaColor);
@@ -1543,7 +1569,7 @@ void DX11_ResizeIfNeeded(DX11Device& dev, int w, int h) {
         Log("ResizeBuffers(%dx%d) failed: 0x%08X", w, h, hr);
         CreateRenderTarget(dev);
         if (dev.rtv)
-            dev.context->OMSetRenderTargets(1, &dev.rtv, dev.dsv);
+            Bloom_BindTargets(dev);
         return;
     }
 
@@ -1556,7 +1582,8 @@ void DX11_ResizeIfNeeded(DX11Device& dev, int w, int h) {
         return;
     }
 
-    dev.context->OMSetRenderTargets(1, &dev.rtv, dev.dsv);
+    Bloom_CreateTargets(dev);
+    Bloom_BindTargets(dev);
     DX11_ApplyGpuViewport(dev);
 }
 
@@ -1587,6 +1614,8 @@ void DX11_Shutdown(DX11Device& dev) {
     SafeRelease(dev.reflectPS);
     SafeRelease(dev.reflectVS);
     Materials_ReleaseShaders();
+    Bloom_ReleaseTargets(dev);
+    Bloom_Shutdown();
     SafeRelease(dev.dsv);
     SafeRelease(dev.depthSrv);
     SafeRelease(dev.stencilSrv);

@@ -30,6 +30,7 @@ cbuffer ScreenConstants : register(b0) {
     float4 fogColor;     // rgb, w = 1 when fog is on (Glide GR_FOG_WITH_TABLE_ON_Q)
     float4 fogParams;    // x = density, y = 1 / (1 - exp(-density * w63)), z = emissive gain, w = threshold
     float4 emissive;     // x = curve power; y = A2C; z = hard world cutout; w = MAT16 sun sprite in a capture
+    float4 glow;         // BLOOM1: x = this draw's share in the glow
 };
 
 // AA1: with alpha-to-coverage the MSAA coverage follows the alpha, so the
@@ -121,7 +122,13 @@ SamplerState samLinear : register(s0);
 // Alpha discard is conditional on alphaRef > 0 — without this guard, semi-transparent HUD elements
 // (alpha blended with SrcAlpha/InvSrcAlpha) were incorrectly discarded.
 // Discovered via dx7z.dll disassembly: state 0x15 is fog, not alpha test.
-float4 PSMain(PS_INPUT input) : SV_Target {
+// BLOOM1: every draw also goes to the glow target, whose blend keeps the additive ones only (bloom.cpp)
+struct PS_OUTPUT { float4 color : SV_Target0; float4 glow : SV_Target1; };
+PS_OUTPUT Output(float4 c) {
+    PS_OUTPUT o; o.color = c; o.glow = float4(c.rgb * glow.x, c.a); return o;
+}
+
+PS_OUTPUT PSMain(PS_INPUT input) {
     float2 uv = input.uvq.xy / input.uvq.z;
     // G10: magnified 2D art: keep the bilinear footprint inside the
     // triangle's own sub-image (half a texel in) so neighbouring atlas texels
@@ -155,18 +162,18 @@ float4 PSMain(PS_INPUT input) : SV_Target {
     result.a = CoverageAlpha(result.a);
     result.rgb = ApplyFog(result.rgb, input.uvq.z);
     result.rgb = EmissiveGain(result.rgb, input.color.rgb);   // G12: 1:1 outside HDR captures
-    return SunMaskOutput(result);
+    return Output(SunMaskOutput(result));
 }
 
 // Vertex-color-only pixel shader, used when no texture is bound (handle=NULL).
-float4 PSMainNoTex(PS_INPUT input) : SV_Target {
+PS_OUTPUT PSMainNoTex(PS_INPUT input) {
     if (AlphaTestDiscards(input.color.a))
         discard;
     float4 result = input.color;
     result.a = CoverageAlpha(result.a);
     result.rgb = ApplyFog(result.rgb, input.uvq.z);
     result.rgb = EmissiveGain(result.rgb, input.color.rgb);
-    return SunMaskOutput(result);
+    return Output(SunMaskOutput(result));
 }
 
 )HLSL";
@@ -870,7 +877,7 @@ float4 VSClear(uint id : SV_VertexID) : SV_POSITION {
     float2 p = float2((id << 1) & 2, id & 2);
     return float4(p * float2(2, -2) + float2(-1, 1), 1, 1);
 }
-float4 PSClear() : SV_Target {
-    return clearColor;
+void PSClear(out float4 c : SV_Target0, out float4 g : SV_Target1) {
+    c = clearColor; g = 0;
 }
 )HLSL";

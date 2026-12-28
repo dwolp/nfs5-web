@@ -272,6 +272,39 @@ void r_window(int idx) { if (idx >= 0 && idx <= 7) g_currentWindow = idx; }
 void r_clearwindow(void) { DX11_Clear(g_dx, g_currentWindow == 3); }
 void r_flushwindow(void) { if (g_dx.context) g_dx.context->Flush(); }
 
+// BLOOM1: on = 1 the sun, brighter than the lamps (settings.ini glow_sun), 2 its lens flares: spots in the lens do not glow
+extern "C" void r_capture_sun(int on) {
+    static float share = -1.0f;
+    if (share < 0.0f) share = ReadDisplayIniFloat("glow_sun", 10.0f);
+    const float s = on == 1 ? share : on == 2 ? 0.0f : 1.0f;
+    if (s != g_dx.glowShare) { g_dx.glowShare = s; DX11_MarkScreenCBDirty(g_dx); }
+}
+
+// SKYAVG=<frame>,...: the sky's median colour, read back when only the sky is drawn (tools/fix_skies.py)
+extern "C" void r_sky_drawn(void) {
+    static const char* e = getenv("SKYAVG");
+    if (!e) return;
+    bool now = false;
+    for (const char* p = e; *p;) { if (strtol(p, (char**)&p, 10) == g_frames) now = true; while (*p == ',') p++; }
+    static long done = -1;
+    if (!now || done == g_frames) return;
+    done = g_frames;
+    const int w = g_dx.logicalW, h = g_dx.logicalH / 2;
+    uint16_t* px = new uint16_t[(size_t)w * h];
+    if (DX11_ReadRect565(g_dx, 0, 0, w, h, px)) {
+        for (int band = 0; band < 4; band++) {
+            int hist[3][64] = {}, n = 0, med[3];
+            for (int y = h * band / 4; y < h * (band + 1) / 4; y++) for (int x = 0; x < w; x += 4) {
+                const uint16_t c = px[(size_t)y * w + x]; n++;
+                hist[0][(c >> 11) * 2]++; hist[1][(c >> 5) & 63]++; hist[2][(c & 31) * 2]++;
+            }
+            for (int k = 0; k < 3; k++) { int s = 0, i = 0; while (i < 63 && (s += hist[k][i]) * 2 < n) i++; med[k] = i * 255 / 63; }
+            fprintf(stderr, "[skyavg] frame %ld band %d: %d %d %d\n", g_frames, band, med[0], med[1], med[2]);
+        }
+    }
+    delete[] px;
+}
+
 void r_clip(int x1, int y1, int x2, int y2) { if (g_dx.context) State_SetClip(x1, y1, x2, y2); }
 
 // R_SHOT=<frame>[,<frame>...]: the frame read back before it is presented,
@@ -289,6 +322,7 @@ static void ShotIfWanted() {
     if (!want) return;
     const int w = g_dx.logicalW, h = g_dx.logicalH;
     if (w <= 0 || h <= 0) return;
+    DX11_ComposeFinal(g_dx);
     uint16_t* px = new uint16_t[(size_t)w * h];
     if (!DX11_ReadRect565(g_dx, 0, 0, w, h, px)) { fprintf(stderr, "[shot] frame %ld: readback failed\n", g_frames); delete[] px; return; }
     // statistics: non-black share, distinct colours, mean brightness per 3x3 cell

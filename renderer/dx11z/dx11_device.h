@@ -33,6 +33,8 @@ struct DX11Device {
     bool                    alphaToCoverage = false;
     ID3D11Texture2D*        msaaColor       = nullptr;
     ID3D11RenderTargetView* backbufferRtv   = nullptr;
+    bool                    composed        = false;     // BLOOM1: the back buffer holds the finished picture
+    float                   glowShare       = 1.0f;      // BLOOM1: this draw's share in the glow
 
     ID3D11VertexShader*     vertexShader    = nullptr;
     ID3D11PixelShader*      pixelShaderTex  = nullptr;
@@ -219,6 +221,7 @@ bool DX11_ReadRect565(DX11Device& dev, int x, int y, int w, int h, uint16_t* out
 // AA1: resolve the MSAA scene into the swap-chain back buffer (no-op without
 // MSAA). Present does it; readrect does it on demand.
 void DX11_ResolveToBackbuffer(DX11Device& dev);
+void DX11_ComposeFinal(DX11Device& dev);         // BLOOM1: resolve, then the glow over it; once a frame
 // AA1: request MSAA before DX11_Init (validated against the device).
 void DX11_ConfigureMsaa(int samples, bool alphaToCoverage);
 

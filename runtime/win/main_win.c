@@ -118,6 +118,7 @@ static int app_layout(void){
                       "; 1 = wait for the screen (smooth), 0 = as fast as possible\nvsync=1\n"
                       "; edge smoothing: 1, 2, 4 or 8\nmsaa=4\n"
                       "; 0 = races in 4:3\nwidescreen=1\n"
+                      "; the glow of the sun and the lamps: 0 = off (as in 2000), 1 = normal, 2 = strong\nbloom=1\n"
                       "[game]\n"
                       "; 1 = play the two intro films at the start (Esc skips one)\nintro=0\n"
                       "; 0 = the plain game: no High Stakes tracks, no Hot Pursuit\nextras=1\n", f); fclose(f); } }

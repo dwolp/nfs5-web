@@ -86,6 +86,11 @@ int pu_hook(CPU *c, uint32_t ip){
     case 0x45D6F6u: case 0x45D25Cu: r_capture_sun(1); { void lm_sun(uint32_t); lm_sun(c->ecx); } return 1;   /* the sun and the flares: their light goes into the cube's alpha; LM2 the sun's course */
     case 0x45D6FBu: r_capture_sun(0); { void pu_fireworks_sky(uint32_t); pu_fireworks_sky(c->ebx); } return 1;   /* FW1: NFS4's fireworks, in the sky pass after the sun (ebx = the sky) */
     case 0x45D261u: r_capture_sun(0); return 1;
+#else
+    case 0x45D6F6u: r_capture_sun(1); return 1;   /* BLOOM1: the sun; the flares */
+    case 0x45D25Cu: r_capture_sun(2); return 1;
+    case 0x45D6FBu: { void r_sky_drawn(void); r_sky_drawn(); }   /* fall through */
+    case 0x45D261u: r_capture_sun(0); return 1;
 #endif
     /* SNOW1: the snow and rain (00459020 -> 004564E0 x2) and the wheels' spray (00459200 -> 00457E60) take the hour's light (r_web.c) */
     case 0x4591B0u: case 0x45923Cu: if (r_precip) r_precip(1); return 1;
