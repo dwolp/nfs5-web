@@ -170,6 +170,8 @@ bool ReadRows(const Item& t, Rows& r) {
 struct Step { uint32_t m; uint32_t buttons; int x, y; DWORD wait; int key; };       // m 0: only a pause; key: a key for the game
 std::deque<Step> g_steps; DWORD g_next = 0;
 uint32_t g_focus = 0, g_window = 0, g_opening = 0;
+uint32_t g_return = 0;                                      // the drop-down a row was just picked from: the cursor goes back to it
+struct Auto { uint32_t id; int dir, stage; } g_auto;      // left / right on a closed drop-down: open, one row on, pick
 float g_cx = -1, g_cy = -1;                 // the cursor as put last, menu pixels
 int g_px = -1, g_py = -1;                   // the same in the game's
 bool g_typing = false, g_eaten[256];
@@ -234,6 +236,8 @@ float RowX(const Item& t) { return t.valueX >= 0 ? (t.valueX + t.x + t.w) / 2 : 
 void SeekTick() {
     Page p; const Item* t; Rows r;
     if (!ReadPage(p) || p.window != g_seek.window || !(t = Find(p, g_seek.id)) || !ReadRows(*t, r)) { g_seek.on = false; return; }
+    static const bool log = getenv("MENULOG") != nullptr;
+    if (log) fprintf(stderr, "[menu] rows of %08x: top %.0f high %.0f, hovered %d row %d, first %d count %d each %d chosen %d; cursor %.1f,%.1f; step %d try %d\n", t->id, r.top, r.h, r.hovered, r.hover, r.first, r.count, r.rowH, r.sel, g_cx, g_cy, g_seek.dir, g_seek.tries);
     const float h = r.rowH ? (float)r.rowH : 14.0f, lo = r.top + 1, hi = r.top + r.h - 1;
     auto end = [&] { g_seek.on = false; if (g_seek.more) { const int d = g_seek.more > 0 ? 1 : -1, m = g_seek.more - d; SeekRow(p, *t, d); g_seek.more = m; } };
     auto clamp = [&](float y) { return y < lo ? lo : y > hi ? hi : y; };
@@ -250,6 +254,9 @@ void SeekTick() {
             return;
         }
     } else {
+        if (!g_seek.dir && !r.hovered && ++g_seek.tries < 12) {     // the list was still unfolding; the game takes no notice of a move to the same place
+            Move(p, RowX(*t), clamp(g_cy + (g_seek.tries & 1 ? 1.0f : -1.0f)), 50); return;
+        }
         if (!g_seek.dir || !r.hovered || r.hover == g_seek.target || ++g_seek.tries > 12) { end(); return; }
     }
     const bool moved = g_seek.tries > 0; const float step = fmaxf(2, roundf(h / 3));
@@ -275,7 +282,7 @@ bool OnDown(int vk, bool repeat) {
         Rows r; if (t.custom || !ReadRows(t, r)) return false;
         if (vk == VK_UP || vk == VK_DOWN) { if (!repeat || !g_seek.on) SeekRow(p, t, vk == VK_DOWN ? 1 : -1); }
         else if (vk == VK_ESCAPE && !repeat) { g_seek.on = false; if (!busy) Click(p, t); }
-        else if (vk == VK_RETURN && !repeat && !busy && !g_seek.on) { if (OnRow(t, r)) { Press(60); } else Click(p, t); }
+        else if (vk == VK_RETURN && !repeat && !busy && !g_seek.on) { if (OnRow(t, r)) { Press(60); g_return = g_focus = t.id; } else Click(p, t); }
         return true;
     }
     const Item* f = Find(p, g_focus);
@@ -303,6 +310,11 @@ bool OnDown(int vk, bool repeat) {
     }
     if (f && f->kind == LIST && (vk == VK_UP || vk == VK_DOWN)) { SeekRow(p, *f, vk == VK_DOWN ? 1 : -1); return true; }
     if (f && f->kind == SLIDER && (vk == VK_LEFT || vk == VK_RIGHT)) { if (!busy) Slide(p, *f, vk == VK_RIGHT ? 1 : -1); return true; }
+    // only where nothing stands beside it: with columns side by side, left / right goes between them
+    if (f && f->kind == COMBO && (vk == VK_LEFT || vk == VK_RIGHT)) {
+        const float q[4] = {f->x, f->y, f->w, f->h};
+        if (!Next(p, q, f->id, VK_LEFT) && !Next(p, q, f->id, VK_RIGHT)) { if (!busy && !g_auto.id && !g_seek.on) { g_auto = {f->id, vk == VK_RIGHT ? 1 : -1, 0}; Click(p, *f); } return true; }
+    }
     g_seek.on = false;
     float s[4] = {f ? f->x : g_cx, f ? f->y : g_cy, f ? f->w : 1, f ? f->h : 1};
     if (!f) {                                                                         // the control under the mouse, else the first
@@ -338,6 +350,20 @@ void Menu_Tick() {
         return;
     }
     if (g_seek.on) { SeekTick(); return; }
+    if (g_auto.id) {
+        Page p; Rows r; const Item* t = ReadPage(p) ? Find(p, g_auto.id) : nullptr;
+        if (!t || !t->open || !ReadRows(*t, r) || g_auto.stage > 2) { g_auto.id = 0; return; }
+        const int stage = g_auto.stage++;
+        if (stage == 0) { SeekRow(p, *t, 0); return; }
+        const int to = r.hover + g_auto.dir;
+        if (stage == 1 && OnRow(*t, r) && to >= 0 && (r.count < 0 || to < r.count)) { SeekRow(p, *t, g_auto.dir); return; }
+        if (stage == 2 && OnRow(*t, r)) { Press(60); g_return = t->id; } else Click(p, *t);
+        g_auto.id = 0; return;
+    }
+    if (g_return) {
+        Page p; const uint32_t id = g_return; g_return = 0;
+        if (ReadPage(p) && p.window == g_window) if (const Item* t = Find(p, id)) if (!t->open) { Focus(p, *t); return; }
+    }
     if (g_opening) {                                            // a drop-down just opened: onto its chosen row
         Page p; const uint32_t id = g_opening; g_opening = 0;
         if (ReadPage(p)) if (const Item* t = Find(p, id)) if (t->open && !t->custom) SeekRow(p, *t, 0);
