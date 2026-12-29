@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <math.h>
 #include <cstring>
 
 #include "dx11z/thrash_api.h"
@@ -305,7 +306,15 @@ extern "C" void r_sky_drawn(void) {
     delete[] px;
 }
 
-void r_clip(int x1, int y1, int x2, int y2) { if (g_dx.context) State_SetClip(x1, y1, x2, y2); }
+// the race HUD's passes (pu_ext.c sub_00425950): into the box in the middle of a wide screen
+extern float g_drawBoxK; extern int g_drawBoxW, g_drawBoxH;
+extern "C" void pu_hud_box(float*);
+void r_hud_draw(int w0) { unsigned gw, gh; metal_game_size(&gw, &gh); g_drawBoxW = w0; g_drawBoxH = (int)gh; if (w0 > 0) pu_hud_box(&g_drawBoxK); else g_drawBoxK = 1.0f; }
+void r_clip(int x1, int y1, int x2, int y2) {
+    if (g_drawBoxK < 1.0f && x2 - x1 < g_drawBoxW * 0.95f) {
+        const float off = g_drawBoxW * (1.0f - g_drawBoxK) * 0.5f;
+        x1 = (int)floorf(x1 * g_drawBoxK + off); x2 = (int)ceilf(x2 * g_drawBoxK + off); }
+    if (g_dx.context) State_SetClip(x1, y1, x2, y2); }
 
 // R_SHOT=<frame>[,<frame>...]: the frame read back before it is presented,
 // as text statistics on stderr (no image needed to tell a picture from a

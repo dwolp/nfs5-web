@@ -890,7 +890,19 @@ static float hud_anchor_x(float x0, float x1){
     const float side = c < 1.0f / 3.0f ? 0.0f : c > 2.0f / 3.0f ? 1.0f : 0.5f;
     return x0 + (float)(sw - g_hud_w0) * side;
 }
+/* HUD_ASPECT=<width/height> (settings.ini [display] hud_aspect; native build): on a wider screen the race's HUD is laid out for a screen of
+ * that shape in the middle of the real one. The game stretches the layout over the whole screen; the renderer (r_hud_draw, FlushVerts)
+ * squeezes what the HUD's passes draw back into the box. 0 = the whole screen */
+static float g_hud_k = 1.0f;      /* the box's part of the screen's width */
+static int hud_box_w(int w, int h){
+    static float a = -1.0f;
+    if (a < 0.0f){ const char *e = getenv("HUD_ASPECT"); a = e && *e ? (float)atof(e) : 0.0f; if (a < 1.3f || a > 4.0f) a = 0.0f; }
+    const int b = a > 0.0f ? (int)lroundf((float)h * a) : w;
+    return b < w && h > 0 ? b : w;
+}
+void pu_hud_box(float *k){ *k = g_hud_k; }
 static void hud_virtualize(int w, int h, int *vw, int *vh){
+    w = hud_box_w(w, h);
     float scale = (float)h / HUD_REF_HEIGHT * hud_scale();
     if (scale < 1.0f) scale = 1.0f;
     *vw = (int)lroundf((float)w / scale); *vh = (int)lroundf((float)h / scale);
@@ -971,6 +983,7 @@ void pu_hud_mode(void){
     MR32(HUD_VW) = (uint32_t)vw; MR32(HUD_VH) = (uint32_t)vh;
     g_hud_w0 = w;
     if (!MR32(DRAW_LIMIT1)) draw_limits(0.0f);
+    g_hud_k = w > 0 ? (float)hud_box_w(w, h) / (float)w : 1.0f;
     g_hud_fx = vw > 0 ? (float)w / (float)vw : 1.0f;
     g_hud_fy = vh > 0 ? (float)h / (float)vh : 1.0f;
 }
@@ -984,6 +997,7 @@ void pu_race_menu_point(int *x, int *y){
     if ((!pages || MR32(pages + 4) == MR32(pages)) && MR32(0x00657424u) != 2u) return;
     const int sw = (int)MR32(0x00619784u), vw = (int)MR32(HUD_VW), vh = (int)MR32(HUD_VH);
     if (sw <= 0 || vw <= 0 || vh <= 0) return;
+    if (g_hud_k < 1.0f) *x = (int)lroundf(((float)*x - (float)sw * (1.0f - g_hud_k) * 0.5f) / g_hud_k);
     const float c = (float)*x / (float)sw, side = c < 1.0f / 3.0f ? 0.0f : c > 2.0f / 3.0f ? 1.0f : 0.5f;
     int vx = (int)lroundf(((float)*x - (float)(sw - g_hud_w0) * side) / g_hud_fx), vy = (int)lroundf((float)*y / g_hud_fy);
     *x = vx < 0 ? 0 : vx >= vw ? vw - 1 : vx;
@@ -1238,6 +1252,7 @@ int r_reshape_wanted(int *pw) __attribute__((weak));
 void r_reshape(int nw) __attribute__((weak));
 #define CAM_RECTS 16
 static struct { uint32_t camera, a[6]; int screen_w, per_frame; } g_rects[CAM_RECTS];
+static int g_in_hud;
 /* 00538DA0, the camera's pixel rectangle: thiscall(w, h, x, y, ?, ?) ret 18h */
 void sub_00538da0(CPU *restrict c){
     const int per_frame = MR32(c->esp) == 0x0046744Cu;      /* the view constructor (004672F0), which the race calls every frame */
@@ -1259,6 +1274,14 @@ void sub_00538da0(CPU *restrict c){
             const float k = (float)g_hud_w0 / (float)sw;
             w *= k; x *= k;
             x = hud_anchor_x(x, x + w);
+            memcpy(g_mem + c->esp + 4, &w, 4); memcpy(g_mem + c->esp + 12, &x, 4);
+        }
+    }
+    if (per_frame && g_hud_k < 1.0f){                    /* the mirror, drawn as a scene, in the HUD's box; the map is squeezed with the draws of the HUD's passes */
+        float w, x;
+        memcpy(&w, g_mem + c->esp + 4, 4); memcpy(&x, g_mem + c->esp + 12, 4);
+        if (w < (float)sw - 1.0f && (!g_in_hud || fabsf(x + w * 0.5f - (float)sw * 0.5f) < 0.1f * (float)sw)){
+            x = x * g_hud_k + (float)sw * (1.0f - g_hud_k) * 0.5f; w *= g_hud_k;
             memcpy(g_mem + c->esp + 4, &w, 4); memcpy(g_mem + c->esp + 12, &x, 4);
         }
     }
@@ -1330,12 +1353,12 @@ void sub_00414ff0(CPU *restrict c){
 void r_hud_draw(int w0) __attribute__((weak));
 void sub_00425950(CPU *restrict c){
     if (r_hud_draw) r_hud_draw(g_hud_w0);
-    sub_00425950_orig(c);
+    g_in_hud++; sub_00425950_orig(c); g_in_hud--;
     if (r_hud_draw) r_hud_draw(0);
 }
 void sub_00425810(CPU *restrict c){
     if (r_hud_draw) r_hud_draw(g_hud_w0);
-    sub_00425810_orig(c);
+    g_in_hud++; sub_00425810_orig(c); g_in_hud--;
     if (r_hud_draw) r_hud_draw(0);
 }
 

@@ -827,7 +827,9 @@ void guest_fair_yield(void){
     guest_yield_end();
 #else
     g_fy_calls++;
+    if (__atomic_load_n(&g_gil_waiting, __ATOMIC_SEQ_CST) <= 0) return;      /* nobody to hand it to */
     static int ng = -1; if (ng < 0) ng = getenv("NOGILHAND") != 0;
+    if (gil_ns() - g_gil_wait_t0 <= 1000000LL) return;                    /* let a short wait be: the sound thread wakes every ms, a hand-over each time took a tenth of a race frame */
     if (!ng && __atomic_load_n(&g_gil_waiting, __ATOMIC_SEQ_CST) > 0 && gil_ns() - g_gil_wait_t0 > 1000000LL){
         /* someone has waited for more than 1 ms: let them have it (until a new
          * acquisition, max 2 ms); a shorter wait is left to the mutex, a

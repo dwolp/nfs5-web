@@ -205,9 +205,11 @@ static void rlock(void){
 }
 static void runlock(void){}
 #else
-static pthread_mutex_t g_rmx = PTHREAD_MUTEX_INITIALIZER;
-static void rlock(void){ if (pthread_mutex_trylock(&g_rmx) != 0){ guest_wait_begin(); pthread_mutex_lock(&g_rmx); guest_wait_end(); } }
-static void runlock(void){ pthread_mutex_unlock(&g_rmx); }
+/* a slim lock: the pthread mutex of winpthreads costs an event and a kernel call as soon as someone waits */
+#include <windows.h>
+static SRWLOCK g_rmx = SRWLOCK_INIT;
+static void rlock(void){ if (!TryAcquireSRWLockExclusive(&g_rmx)){ guest_wait_begin(); AcquireSRWLockExclusive(&g_rmx); guest_wait_end(); } }
+static void runlock(void){ ReleaseSRWLockExclusive(&g_rmx); }
 #endif
 int thrash_call(CPU *c, const char *name, uint32_t *r){
     /* PERF2: what a name is (not THRASH / a draw / settexture / another call), cached by the import's name pointer */
@@ -216,7 +218,8 @@ int thrash_call(CPU *c, const char *name, uint32_t *r){
     int kind;
     if (cache[h].p == name) kind = cache[h].kind;
     else {
-        kind = strncmp(name, "_THRASH_", 8) ? 0 : !strncmp(name + 8, "draw", 4) ? 1 : !strcmp(name + 8, "settexture@4") ? 2 : 3;
+        kind = strncmp(name, "_THRASH_", 8) ? 0 : !strncmp(name + 8, "draw", 4) ? 1 : !strcmp(name + 8, "settexture@4") ? 2
+             : !strcmp(name + 8, "setstate@8") ? 4 : !strcmp(name + 8, "getstate@4") ? 5 : 3;
         cache[h].p = name; cache[h].kind = kind;
     }
     if (!kind) return 0;
@@ -226,6 +229,14 @@ int thrash_call(CPU *c, const char *name, uint32_t *r){
     int k = 1;
     if (kind == 1){ g_calls++; g_draws++; *r = 0; if (g_rend) r_draw(name + 8, (const uint32_t *)(g_mem + c->esp)); }
     else if (kind == 2 && g_rend){ g_calls++; *r = 0; r_settexture(ARG(0)); }
+#ifndef __wasm__
+    /* the states: some thousand calls a frame, which walked the chain of strcmp below */
+    else if (kind >= 4 && g_rend && g_log == 0){
+        const uint32_t id = ARG(0); const int mine = id == ST_HWND || id == ST_WINDOW_DESC;
+        g_calls++;
+        if (kind == 4){ if (id < NSTATE) g_state[id] = ARG(1); *r = 1; if (!mine) r_setstate((int)id, (int)ARG(1)); }
+        else *r = !mine ? (uint32_t)r_getstate((int)id) : id < NSTATE ? g_state[id] : 0; }
+#endif
     else k = thrash_call_locked(c, name, r);
     runlock();
     return k;

@@ -641,8 +641,30 @@ static void MirrorFlush(const DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPO
     CarMirror_CountDraw(out / 3);
 }
 
+// HUD box (thrash_dx11.cpp r_hud_draw): what the race HUD's passes draw keeps its shape in the middle g_drawBoxK of the screen's
+// width; a primitive across the whole screen (fades, the countdown's lines) stays.
+float g_drawBoxK = 1.0f; int g_drawBoxW = 0, g_drawBoxH = 0;
+static void HudBox(DrawVertex* v, int count, D3D11_PRIMITIVE_TOPOLOGY topo) {
+    const int n = topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST ? 3 : topo == D3D11_PRIMITIVE_TOPOLOGY_LINELIST ? 2 : 1;
+    const float W = (float)g_drawBoxW, H = (float)g_drawBoxH, off = W * (1.0f - g_drawBoxK) * 0.5f;
+    for (int i = 0; i + n <= count; i += n) {
+        float lo = v[i].x, hi = v[i].x;
+        for (int j = 1; j < n; ++j) { if (v[i + j].x < lo) lo = v[i + j].x; if (v[i + j].x > hi) hi = v[i + j].x; }
+        if (hi - lo > 0.95f * W) continue;
+        // the countdown's wipe: big pieces from the screen's middle to its edges
+        float yl = v[i].y, yh = v[i].y; bool mid = false;
+        for (int j = 0; j < n; ++j) {
+            yl = v[i + j].y < yl ? v[i + j].y : yl; yh = v[i + j].y > yh ? v[i + j].y : yh;
+            mid = mid || (fabsf(v[i + j].x - W * 0.5f) < 2.0f && fabsf(v[i + j].y - H * 0.5f) < 2.0f);
+        }
+        if (yh - yl > 0.9f * H || (mid && (yh - yl > 0.3f * H || hi - lo > 0.3f * W))) continue;
+        for (int j = 0; j < n; ++j) v[i + j].x = v[i + j].x * g_drawBoxK + off;
+    }
+}
+
 static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY topo) {
     if (count <= 0 || !g_dx.context) return;
+    if (g_drawBoxK < 1.0f) HudBox(verts, count, topo);
     // HZ4: NFS4 scrolling texture (waterfalls, Dolphin Cove water).
     if (const float dv = TexAnim_VOffset(Tex_BoundSlot()))
         for (int i = 0; i < count; ++i) verts[i].v += dv;

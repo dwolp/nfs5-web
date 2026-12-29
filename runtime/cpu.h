@@ -198,7 +198,11 @@ typedef struct CPU {
     c->sysfl = _ef & 0x00240000u; }while(0)
 
 /* ---- flag helpers ----------------------------------------------------- */
+#if defined(__x86_64__)
+static inline uint32_t parity8(uint32_t v){ return (uint32_t)__builtin_parity(v & 0xffu) ^ 1u; }   /* test + setnp */
+#else
 static inline uint32_t parity8(uint32_t v){ v&=0xff; v^=v>>4; v^=v>>2; v^=v>>1; return (~v)&1; }
+#endif
 
 /* ---- flag masks --------------------------------------------------------
  * Every arithmetic instruction computed all six flags EAGERLY (ZF/SF/PF/CF/OF/AF),

@@ -42,7 +42,7 @@ static void dump(void){
     if (!f) return;
     static unsigned idx[NB]; unsigned m = 0;
     for (unsigned i = 0; i < NB; i++) if (g_h[i].n) idx[m++] = i;
-    unsigned top = m < 600 ? m : 600;
+    unsigned top = m < 4000 ? m : 4000;
     for (unsigned a = 0; a < top; a++){
         unsigned b = a;
         for (unsigned k = a + 1; k < m; k++) if (g_h[idx[k]].n > g_h[idx[b]].n) b = k;
@@ -63,9 +63,20 @@ static void dump(void){
     fclose(f);
 }
 
+static int g_incl;
+static void count(DWORD64 pc, DWORD tid){
+    unsigned h = (unsigned)(((pc >> 2) ^ tid) * 2654435761u) & (NB - 1);
+    for (unsigned k = 0; k < NB; k++, h = (h + 1) & (NB - 1)){
+        if (g_h[h].pc == pc && g_h[h].tid == tid){ g_h[h].n++; return; }
+        if (!g_h[h].pc){ g_h[h].pc = pc; g_h[h].tid = tid; g_h[h].n = 1; return; }
+    }
+}
+
 static DWORD WINAPI sampler(LPVOID p){
     (void)p;
     timeBeginPeriod(1);
+    g_incl = getenv("HOSTSAMPLE_INCL") != 0;
+    { const char *e = getenv("HOSTSAMPLE_FROM"); if (e) Sleep(1000u * (unsigned)atoi(e)); }   /* seconds to skip (the menus) */
     DWORD last = GetTickCount(), lastref = 0;
     for (;;){
         Sleep(1);
@@ -91,6 +102,20 @@ static DWORD WINAPI sampler(LPVOID p){
                         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)u.Rip, &m);
                         if (m == exe){ pc = u.Rip | (1ull << 63); break; }
                     }
+                }
+                if (g_incl){                         /* HOSTSAMPLE_INCL=1: every exe frame up the stack (who is it for) */
+                    static HMODULE exe; if (!exe) exe = GetModuleHandleA(0);
+                    CONTEXT u = ctx;
+                    for (int d = 0; d < 48 && u.Rip; d++){
+                        DWORD64 base = 0;
+                        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(u.Rip, &base, NULL);
+                        if (base == (DWORD64)exe && f) count((base + f->BeginAddress) | (1ull << 63), g_tid[i]);
+                        if (!f){ u.Rip = *(DWORD64 *)u.Rsp; u.Rsp += 8; }
+                        else { void *hd; DWORD64 ef; RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, u.Rip, f, &u, &hd, &ef, NULL); }
+                    }
+                    g_total++;
+                    ResumeThread(g_th[i]);
+                    continue;
                 }
                 unsigned h = (unsigned)(((pc >> 2) ^ g_tid[i]) * 2654435761u) & (NB - 1);
                 for (unsigned k = 0; k < NB; k++, h = (h + 1) & (NB - 1)){

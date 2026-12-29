@@ -64,6 +64,7 @@ static DWORD WINAPI alarm_thread(LPVOID p){
           guest_backtrace(g_all_cpus[i], 26);
       } }
     all_reports();
+    { extern int __llvm_profile_write_file(void) __attribute__((weak)); if (__llvm_profile_write_file) __llvm_profile_write_file(); }   /* a -fprofile-generate build */
     _exit(2);
     return 0;
 }
@@ -118,6 +119,7 @@ static int app_layout(void){
                       "; 1 = wait for the screen (smooth), 0 = as fast as possible\nvsync=1\n"
                       "; edge smoothing: 1, 2, 4 or 8\nmsaa=4\n"
                       "; 0 = races in 4:3\nwidescreen=1\n"
+                      "; screens wider than this shape: the race's gauges and maps nearer the middle (1.78 = 16:9, 2.0 = a bit wider, 0 = at the edges)\nhud_aspect=1.78\n"
                       "; the glow of the sun and the lamps: 0 = off (as in 2000), 1 = normal, 2 = strong\nbloom=1\n"
                       "[game]\n"
                       "; 1 = play the two intro films at the start (Esc skips one)\nintro=0\n"
@@ -126,6 +128,7 @@ static int app_layout(void){
     /* extras\\: files read in place of the game folder's (converted High Stakes tracks, the Hot Pursuit menu); without it the stock game */
     const int intro = GetPrivateProfileIntA("game", "intro", 0, p), extras = GetPrivateProfileIntA("game", "extras", 1, p);
     if (!extras) _putenv_s("PURSUIT", "0");
+    if (!getenv("HUD_ASPECT")){ char a[16]; GetPrivateProfileStringA("display", "hud_aspect", "1.78", a, sizeof a, p); _putenv_s("HUD_ASPECT", a); }
     snprintf(p, sizeof p, "%s/extras", dir);
     for (char *q = p; *q; q++) if (*q == '\\') *q = '/';
     if (extras && GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES && !getenv("NFS5_ADDON")) _putenv_s("NFS5_ADDON", p);
