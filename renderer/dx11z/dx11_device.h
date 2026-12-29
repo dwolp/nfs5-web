@@ -146,6 +146,8 @@ struct DX11Device {
     uint32_t fogColorArgb = 0;
     float    fogDensity  = 0.0f;
     float    fogScale    = 1.0f;
+    // TOD (daylight.cpp): the hour's light on this draw (rgb, the alpha), on the fog (rgb, the density), the second picture's share and gain
+    float    dayl[4] = {1, 1, 1, 1}, dayFog[4] = {1, 1, 1, 1}, night[2] = {0, 0};
     bool    initialized = false;
     // G3: ScreenConstants (alphaRef, fog, depth bias) change thousands of
     // times per frame through setstate; they are uploaded once per draw.
@@ -202,6 +204,7 @@ int DX11_PictureW(const DX11Device& dev);
 void DX11_UpdateScreenCB(DX11Device& dev);
 // Mark the screen constants stale; DX11_FlushScreenCB uploads them if so.
 inline void DX11_MarkScreenCBDirty(DX11Device& dev) { dev.screenCbDirty = true; }
+void DX11_FogNow(const DX11Device& dev, float* rgb, float* density, float* scale);      // the game's fog in the hour's light
 // PERF5: every blend bind goes through here (see boundBlend). The wrapper
 // never uses the blend factor, so the default restores exactly.
 inline void DX11_SetBlend(DX11Device& dev, ID3D11BlendState* state,

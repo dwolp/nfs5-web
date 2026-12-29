@@ -22,6 +22,7 @@ static short g_of[kSlots];               // entry + 1
 static short g_frame[kSlots][kFrames];   // frame slot + 1
 
 extern "C" void r_tex_name(const char* name) { snprintf(g_name, sizeof g_name, "%s", name); }
+const char* TexAnim_Name() { return g_name; }
 void TexAnim_Configure(bool enabled) { g_enabled = enabled; }
 
 static uint32_t Ticks() {   // the NFS4 clock, 1/64 s

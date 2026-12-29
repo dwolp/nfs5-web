@@ -111,7 +111,7 @@ float botLamps(float3 P, float3 N) {
     }
     g_bt = acc > 1e-6 ? bt / acc : headTune();
     if (h4.w > 0.5 && dot(P, P) < 9.0) acc *= 0.25;         // the own cabin seen from inside
-    acc = acc / sqrt(1.0 + acc * acc / 0.49);               // a pack behind no brighter than ~1.5 cars
+    acc = acc / sqrt(1.0 + acc * acc / 0.05);               // a car close behind must not turn night into day
     return acc * h0.x * hN.z;
 }
 // the same lamps on paint and glass, the player's own car too. x the light, y the shine
@@ -145,7 +145,7 @@ float2 botCar(float3 P, float3 N, float3 V, float ks, float rough) {
         bt += lampTint(U.w) * (e + sp - e0);
     }
     g_bt = e + sp > 1e-6 ? bt / (e + sp) : headTune();
-    e = e / sqrt(1.0 + e * e / 1.44);
+    e = e / sqrt(1.0 + e * e / 0.16);
     return float2(e, sp) * h0.x * hN.z;
 }
 // everything on a pixel of the track

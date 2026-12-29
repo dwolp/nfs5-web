@@ -527,7 +527,8 @@ int pu_shadow_cars(float *o, uint32_t *id, int max, float *sun){
     const float l = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
     if (!(l > 1e-6f)){ L[0] = L[2] = 0.0f; L[1] = -1.0f; }
     for (int k = 0; k < 3; k++) sun[k] = l > 1e-6f ? -L[k] / l : -L[k];
-    sun[3] = MR32(0x00628A28u) ? 0.0f : 0.62f * (1.0f - 0.85f * fminf(1.0f, 2.0f * pu_rain()));
+    extern float lm_night(void);
+    sun[3] = MR32(0x00628A28u) || lm_night() > 0.5f ? 0.0f : 0.62f * (1.0f - 0.85f * fminf(1.0f, 2.0f * pu_rain()));
     int n = (int)MR32(CARS_N_CARS), k = 0; if (n > CARS_MAX) n = CARS_MAX;
     for (int i = 0; i < n && k < max; i++){
         const uint32_t car = MR32(CARS_L_CARS + 4u * (uint32_t)i);

@@ -1,3 +1,5 @@
+#include "draw_vertex.h"
+#include "daylight.h"
 #include "tex_anim.h"
 #include "perf.h"
 #include "dx11_draw.h"
@@ -30,16 +32,6 @@ bool Draw_LastTriMeshCarMaterial() { return g_lastTriMeshCar; }
 // to group position floats together for the input layout (POSITION=float4, TEXCOORD=float2,
 // COLOR0/1=R8G8B8A8_UNORM). The .bgra swizzle in the vertex shader corrects the
 // D3DCOLOR BGRA→RGBA channel mismatch.
-struct DrawVertex {
-    float x, y, z, w;
-    float u, v;
-    uint32_t color;
-    uint32_t specular;
-    // G10: UV rectangle of the triangle (minU, minV, maxU, maxV) for magnified
-    // 2D art outside the race; all zero = no clamp. Set per triangle in
-    // FlushVerts, so multi-quad UI meshes get one rect per sub-image.
-    float rect[4];
-};
 
 static ID3D11Buffer* g_dynVB = nullptr;
 static const int MAX_VERTS = 65536;
@@ -716,6 +708,7 @@ static void DeferGlass(const DrawVertex* v, int n, int slot) {
 
 static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY topo) {
     if (count <= 0 || !g_dx.context) return;
+    Daylight_Draw(verts, count, topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     // a 2D piece, smoke, a decal: the view's windows come first
     if (g_glassN && ((verts[0].w == 1.0f && (count < 2 || verts[1].w == 1.0f) && (count < 3 || verts[2].w == 1.0f)) ||
                      (!g_dx.depthWrite && CarFx_Kind(Tex_BoundSlot()) != CARFX_GLASS))) Draw_FlushGlass();
@@ -867,11 +860,27 @@ static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY to
                g_dx.depthComparison != 7 && State_Peek(THRASH_STATE_BLEND_MODE) == 0 && g_dx.boundPS == g_dx.pixelShaderTex && verts[0].w != 1.0f;
     if (lit) { if (g_dx.depthWrite) Head_SeeLight(&verts[0].color, sizeof(DrawVertex), count); const bool solid = g_dx.depthWrite && !g_dx.hardCutoutActive && !Tex_BoundIsKeyed(); if (solid) Ground_SeeTrack(&verts[0].x, sizeof(DrawVertex), count); lit = Head_BeginTrack(CarFx_IsWheel(Tex_BoundSlot())); }
     if ((lit || fx == CARFX_PAINT || fx == CARFX_MASK) && g_dx.depthWrite && Ground_On() && !g_carFxCapture && State_RaceVideoMode()) Ground_SeeDraw(&verts[0].x, sizeof(DrawVertex), count);
+    if (Daylight_Flash()) DX11_SetBlend(g_dx, g_dx.blendModes[1]);
     SubmitVerts(verts, count, topo);
+    if (Daylight_Flash()) State_ApplyBlend();
     if (fx) CarFx_End();
     if (lit) Head_EndTrack();
+    Daylight_AfterDraw(verts, count, topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (tilingCutout) State_OverrideCutoutClamp(false);
     if (hardSuppressed) State_SuppressHardCutout(false);
+}
+
+// the stars (daylight.cpp): added points of light, no texture, no fog
+void Draw_Stars(const DrawVertex* v, int n) {
+    const float keep[2] = {g_dx.alphaRef, g_dx.dayl[3]}; const bool fog = g_dx.fogEnabled, hard = g_dx.hardCutoutActive;
+    float day[4]; memcpy(day, g_dx.dayl, 16);
+    g_dx.alphaRef = 0; g_dx.fogEnabled = false; g_dx.hardCutoutActive = false; for (float& x : g_dx.dayl) x = 1;
+    DX11_UpdateScreenCB(g_dx);
+    g_dx.context->PSSetShader(g_dx.pixelShaderFlat, nullptr, 0); DX11_SetBlend(g_dx, g_dx.blendModes[1]);
+    SubmitVerts(v, n, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_dx.alphaRef = keep[0]; g_dx.fogEnabled = fog; g_dx.hardCutoutActive = hard; memcpy(g_dx.dayl, day, 16);
+    DX11_MarkScreenCBDirty(g_dx);
+    g_dx.context->PSSetShader(g_dx.boundPS ? g_dx.boundPS : g_dx.pixelShaderTex, nullptr, 0); State_ApplyBlend();
 }
 
 // MAT7/MAT11: one material-shaded triangle list.

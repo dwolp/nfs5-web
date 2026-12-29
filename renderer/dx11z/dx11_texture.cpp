@@ -3,6 +3,7 @@
 #include "dx11_state.h"
 #include "materials.h"
 #include "tex_anim.h"
+#include "daylight.h"
 #include "car_paint.h"
 #include "log.h"
 #include <cstring>
@@ -54,6 +55,7 @@ void Tex_Shutdown() {
 void Tex_Reset() {
     CarPaint_OnResetAll();   // CP1
     TexAnim_OnReset();       // HZ4
+    Daylight_OnReset();
     for (int i = 0; i < MAX_TEXTURES; i++) {
         if (g_texSlots[i].used) {
             if (g_texSlots[i].srv) g_texSlots[i].srv->Release();
@@ -130,6 +132,7 @@ void Tex_Free(void* handle) {
     int slot = (int)(intptr_t)handle - 1;
     if (slot < 0 || slot >= MAX_TEXTURES || !g_texSlots[slot].used) return;
     TexAnim_OnFree(slot);   // HZ4: its extra animation frames go with it
+    Daylight_OnFree(slot);
     CarPaint_OnFree(slot);  // CP1
 
     if (g_texSlots[slot].srv) g_texSlots[slot].srv->Release();
@@ -483,6 +486,7 @@ void Tex_Update(void* handle, int palette, void* data) {
     Materials_OnTexUpdate(slot, rgba, w, h, fmt);
     // CP1: a car page the paint hook composed gets its paint map.
     CarPaint_OnUpload(slot, data, w, h, fmt, Materials_SlotName(slot));
+    Daylight_OnUpload(slot, w, h, rgba);
     ProcessAndUpload(slot, rgba, true);
     delete[] rgba;
     // HZ4: an NFS4 animated texture brings its other frames along.

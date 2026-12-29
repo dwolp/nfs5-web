@@ -83,6 +83,7 @@ static const float g_rain_rgb[3] = { 0.47f, 0.51f, 0.57f };
  * streaks lit by the town's lamps (the world's 0.11 hid them) */
 static const float g_rain_night_rgb[3] = { 0.14f, 0.16f, 0.17f };
 static const float g_rain_lit[3] = { 0.45f, 0.45f, 0.45f };
+float pu_weather(void);           /* runtime/pu_daytime.c */
 static int g_frozen;
 static uint32_t g_freeze_tick;
 static uint32_t g_best[32];       /* each racer's best lap in ticks (by its id +520), 0 = no lap finished (lm_lap_done) */
@@ -115,10 +116,12 @@ static int in_list(const char *csv, const char *name){
 static uint32_t limit_ticks(void){ return (uint32_t)(g_minutes * 60.0 * 64.0 + 0.5); }
 
 /* is this race an endurance race? (decided once per race, at its first lap update) */
-int lm_race_on(void){
-#ifndef __wasm__
-    return 0;
+#ifdef __wasm__
+#define ENDURANCE 1
 #else
+#define ENDURANCE 0       /* the native program has the light of an hour, not the "24 hours" mode */
+#endif
+int lm_race_on(void){
     config();
     if (!g_cfg) return 0;
     const uint32_t tick = MR32(SIMTICK);
@@ -127,7 +130,7 @@ int lm_race_on(void){
         int pur_menu_endurance(void);
         const int net = MR32(COMM_MODE) != 0u && MR32(RACE_MODE) == 3u;
         const int mode = net ? MR32(NET_RMODE) == 4u : pur_menu_endurance();
-        g_race = (mode || (g_tracks[0] && in_list(g_tracks, name))) && MR32(RACE_TYPE) != 3u;   /* not a knockout */
+        g_race = ENDURANCE && (mode || (g_tracks[0] && in_list(g_tracks, name))) && MR32(RACE_TYPE) != 3u;   /* not a knockout */
         g_gt4 = in_list(g_gt4_tracks, name);
         g_hour = g_race ? -1.0 : pu_daytime_hour(name);
         if (g_hour >= 0.0) fprintf(stderr, "[lm] TOD1 race on '%s' at %.1f h\n", name, g_hour);
@@ -145,7 +148,6 @@ int lm_race_on(void){
     }
     g_last_tick = tick;
     return g_race;
-#endif
 }
 
 /* will the race being set up be an endurance race? (as lm_race_on decides, without touching its state: the track's load,
@@ -166,13 +168,9 @@ int lm_endurance_pending(void){
 
 /* will the light of an hour be on in the race being set up (24 hours, or a time of day that is not the track's own)? */
 int lm_light_pending(void){
-#ifndef __wasm__
-    return 0;
-#else
     if (lm_endurance_pending()) return 1;
     char name[32]; memcpy(name, g_mem + TRACK_NAME, 31); name[31] = 0;
     return pu_daytime_hour(name) >= 0.0;
-#endif
 }
 
 /* seconds of race time (0 before the green light) */
@@ -381,7 +379,7 @@ static void light_update(void){
     if (r_rain_light){
         float lit[3];
         for (int j = 0; j < 3; j++) lit[j] = world[j] + (g_rain_lit[j] - world[j]) * g_dark;
-        r_rain_light(rain || pu_look(NL_RAIN) > 0.0f ? lit : NULL);      /* TOD2: the night tool's rain too (in the world's light it is not to be seen) */
+        r_rain_light(rain || pu_look(NL_RAIN) > 0.0f || pu_weather() > 0.0f ? lit : NULL);      /* TOD2: the night tool's rain too (in the world's light it is not to be seen) */
     }
     if (r_mist){
         static const float rgb[3] = { 0.80f, 0.83f, 0.87f };
@@ -549,7 +547,6 @@ void lm_left(void){ g_out = 1; g_dark = 0.0f; g_last_tick = 0xFFFFFFFFu; }
 /* the race's first picture, before its first draw (the sky: pu_nlook.c 0045D470): the light was set by the HUD, the picture's last, and a
  * night began with one picture of the day */
 void lm_first(void){
-#ifdef __wasm__
     void pu_night_frame(void);
     if (!g_out) return;
     if (getenv("NIGHTLOG")) fprintf(stderr, "[lm] the race's first picture, tick %u, screens %u\n", MR32(SIMTICK), MR32(0x0065B928u));
@@ -557,10 +554,8 @@ void lm_first(void){
     g_out = 0;
     light_update();
     pu_night_frame();
-#endif
 }
 void lm_hud(void){
-#ifdef __wasm__
     g_out = 0;
     light_update();
     if (g_race != 1) return;
@@ -603,5 +598,4 @@ void lm_hud(void){
     text(l2, blink ? hi : vcol, x + pad, y2, vfont);
     text(r1, lcol, x + w - pad - text_width(r1, lfont), y1, lfont);
     text(r2, vcol, x + w - pad - text_width(r2, vfont), y2, vfont);
-#endif
 }

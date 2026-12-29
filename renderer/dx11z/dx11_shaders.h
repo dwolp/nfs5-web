@@ -30,7 +30,8 @@ cbuffer ScreenConstants : register(b0) {
     float4 fogColor;     // rgb, w = 1 when fog is on (Glide GR_FOG_WITH_TABLE_ON_Q)
     float4 fogParams;    // x = density, y = 1 / (1 - exp(-density * w63)), z = emissive gain, w = threshold
     float4 emissive;     // x = curve power; y = A2C; z = hard world cutout; w = MAT16 sun sprite in a capture
-    float4 glow;         // BLOOM1: x = this draw's share in the glow; EDGE1: y = 1 a cutout's smooth outline, 2 the same without coverage
+    float4 glow;         // BLOOM1: x = this draw's share in the glow; EDGE1: y = 1 a cutout's smooth outline, 2 the same without coverage; TOD: z = the second picture's share (below 0: a day texture's), w = its gain
+    float4 dayl;         // TOD: the hour's light on this draw; w = on its alpha
 };
 
 // AA1: with alpha-to-coverage the MSAA coverage follows the alpha, so the
@@ -116,6 +117,7 @@ PS_INPUT VSMain(VS_INPUT input) {
 }
 
 Texture2D    txDiffuse : register(t0);
+Texture2D    txNight   : register(t8);      // TOD: a wall's lit windows, or a night track's day texture
 SamplerState samLinear : register(s0);
 
 // Textured pixel shader: tex * vertex_color, matching Glide grColorCombine(SCALE_OTHER, ONE, ITERATED)
@@ -174,7 +176,9 @@ float4 TrackColor(PS_INPUT input, out float4 texColor) {
         uv = clamp(uv, halfTex, 1.0 - halfTex);
     }
     texColor = txDiffuse.Sample(samLinear, uv);
+    if (glow.z < 0.0) texColor.rgb = lerp(texColor.rgb, txNight.Sample(samLinear, uv).rgb, -glow.z);
     float4 result = texColor * input.color;
+    result = float4(result.rgb * dayl.rgb, min(result.a * dayl.w, 1.0));
     if (glow.y > 0.5) {
         float c = SmoothCutout(uv, texColor.a);
         if (c < (glow.y > 1.5 ? 0.5 : 0.02)) discard;
@@ -186,8 +190,14 @@ float4 TrackColor(PS_INPUT input, out float4 texColor) {
     result.a = CoverageAlpha(result.a);
     return result;
 }
+float3 LitWindows(float3 rgb, PS_INPUT i) {
+    if (glow.z <= 0.0) return rgb;
+    float4 w = txNight.Sample(samLinear, i.uvq.xy / i.uvq.z);
+    return lerp(rgb, w.rgb * glow.w, w.a * glow.z);
+}
 PS_OUTPUT PSMain(PS_INPUT input) {
     float4 texColor, result = TrackColor(input, texColor);
+    result.rgb = LitWindows(result.rgb, input);
     result.rgb = ApplyFog(result.rgb, input.uvq.z);
     result.rgb = EmissiveGain(result.rgb, input.color.rgb);   // G12: 1:1 outside HDR captures
     return Output(SunMaskOutput(result));
@@ -197,7 +207,7 @@ PS_OUTPUT PSMain(PS_INPUT input) {
 PS_OUTPUT PSMainNoTex(PS_INPUT input) {
     if (AlphaTestDiscards(input.color.a))
         discard;
-    float4 result = input.color;
+    float4 result = float4(input.color.rgb * dayl.rgb, min(input.color.a * dayl.w, 1.0));
     result.a = CoverageAlpha(result.a);
     result.rgb = ApplyFog(result.rgb, input.uvq.z);
     result.rgb = EmissiveGain(result.rgb, input.color.rgb);

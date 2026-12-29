@@ -34,6 +34,7 @@ cbuffer Car : register(b1) {
     float4 sun;       // w: gain of what is brighter than white in the cube
     float4 scr;       // width, height, alpha test, depth bias
     float4 fogC; float4 fogK;      // density, scale, hard cutout
+    float4 dayl;      // the hour's light
 };
 Texture2D tx : register(t0);
 Texture2D<float2> paintTx : register(t1);
@@ -206,6 +207,7 @@ PO PSCar(VO i) {
                            keep, rough_coat, envCone(N, 60.0, sun.w), area);
     rgb *= max(lerp(1.0, saturate(1.0 - gv / 127.5), P_SEAM), 0.0);
     rgb = lerp(albedo.rgb * i.color.rgb, rgb, pk.r);      // what the game does not paint keeps its look
+    rgb *= dayl.rgb;
     // HEAD2: the headlights on it, and the lamps' spots in the clear coat
     float gl = keep * pk.r, ks = h4.y * (0.25 + 0.75 * gl) * 20.0;
     float4 hl = headAt(P, N, V, ks, lerp(0.35, 0.08, gl));
@@ -231,6 +233,7 @@ PO PSGlass(VO i) {
     float t = 1.0 - NdotV, t2 = t * t, F = 0.04 + 0.96 * t2 * t2 * t, vis = sunVisibility();
     float3 env = envGain(envK(N, V, R * MAXMIP, P_SUN_REFL * vis), sun.w);
     float3 spec = SUN_COL * P_SUN_REFL * vis * 20.0 * lum(i.color.rgb) * (D_GGX(NdotH, R) * G_Smith(NdotV, NdotL, R) * fresnel((float3)0.04, VdotH)) / (4.0 * NdotV * NdotL + 0.001) * NdotL;
+    env *= dayl.rgb; spec *= dayl.rgb;
     float gb = botCar(P, N, V, h4.y * 20.0, 0.05).y;
     spec += headCol() * headAt(P, N, V, h4.y * 20.0, 0.05).w + g_bt * gb;
     float clear = 1.0 - fogOf(i.uvq.z);
@@ -239,7 +242,7 @@ PO PSGlass(VO i) {
 // the game's own reflection layer: only off the paint and the windows, which have the real one
 PO PSMask(VO i) {
     float2 pk = paintTx.Sample(sm2, i.aux.xy / max(i.aux.z, 1e-6));
-    float4 r = tx.Sample(sm, i.uvq.xy / i.uvq.z) * i.color;
+    float4 r = tx.Sample(sm, i.uvq.xy / i.uvq.z) * i.color; r.rgb *= dayl.rgb;
     if (scr.z > 0.0 && r.a < scr.z) discard;
     if (fogK.z > 0.5) r.a = 1.0;
     float glass = pk.g > 0.9 ? 1.0 : abs(pk.g - 100.0 / 255.0) < 0.03 ? 0.75 : 0.0;
@@ -452,10 +455,9 @@ void CarFx_Constants(CarConstants& k) {
     k.sun[3] = menu ? 0.5f : 9.0f;
     k.screen[0] = (float)g_dx.logicalW; k.screen[1] = (float)g_dx.logicalH; k.screen[2] = g_dx.alphaRef; k.screen[3] = g_dx.depthBias;
     if (g_dx.hardCutoutActive && k.screen[2] < 128.0f / 255.0f) k.screen[2] = 128.0f / 255.0f;
-    const uint32_t f = g_dx.fogColorArgb;
-    k.fog[0] = (float)((f >> 16) & 255) / 255.0f; k.fog[1] = (float)((f >> 8) & 255) / 255.0f; k.fog[2] = (float)(f & 255) / 255.0f;
+    DX11_FogNow(g_dx, k.fog, &k.fogK[0], &k.fogK[1]); memcpy(k.dayl, g_dx.dayl, 16);
     k.fog[3] = g_dx.fogEnabled && g_dx.fogDensity > 0.0f ? 1.0f : 0.0f;
-    k.fogK[0] = g_dx.fogDensity; k.fogK[1] = g_dx.fogScale; k.fogK[2] = g_dx.hardCutoutActive ? 1.0f : 0.0f;
+    k.fogK[2] = g_dx.hardCutoutActive ? 1.0f : 0.0f;
 }
 
 bool CarFx_Begin(int kind, const CarConstants& k, int paintSlot) {

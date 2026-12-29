@@ -1,3 +1,4 @@
+#include "daylight.h"
 #include "perf.h"
 #include "dx11_device.h"
 #include "bloom.h"
@@ -390,7 +391,7 @@ static bool CreateStates(DX11Device& dev) {
     }
 
     D3D11_BUFFER_DESC cbd = {};
-    cbd.ByteWidth = 96;   // ScreenConstants: six float4 rows (G1 fog, G12 emissive curve, BLOOM1 glow)
+    cbd.ByteWidth = 112;  // ScreenConstants: seven float4 rows (G1 fog, G12 emissive curve, BLOOM1 glow, the hour's light)
     cbd.Usage = D3D11_USAGE_DYNAMIC;
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1117,6 +1118,16 @@ void DX11_FlushScreenCB(DX11Device& dev) {
     if (dev.screenCbDirty) DX11_UpdateScreenCB(dev);
 }
 
+void DX11_FogNow(const DX11Device& dev, float* rgb, float* density, float* scale) {
+    const uint32_t fog = dev.fogColorArgb; const float k = dev.dayFog[3];
+    for (int i = 0; i < 3; ++i) { const float c = (float)((fog >> (16 - 8 * i)) & 0xFF) / 255.0f * dev.dayFog[i]; rgb[i] = c > 1.0f ? 1.0f : c; }
+    *density = dev.fogDensity; *scale = dev.fogScale;
+    if (k == 1.0f) return;
+    if (dev.fogDensity >= 63.0f) { *scale = dev.fogScale * k > 1.0f ? 1.0f : dev.fogScale * k; return; }
+    const float was = 1.0f - expf(-dev.fogDensity * 262144.0f / 5.0f), now = 1.0f - expf(-dev.fogDensity * k * 262144.0f / 5.0f);
+    *density = dev.fogDensity * k; *scale = now > 1e-6f ? dev.fogScale * was / now : 0.0f;
+}
+
 void DX11_UpdateScreenCB(DX11Device& dev) {
     dev.screenCbDirty = false;
     if (g_perfOn) Perf_Global(CG_CBSCREEN, 1);
@@ -1133,25 +1144,21 @@ void DX11_UpdateScreenCB(DX11Device& dev) {
             alphaRef = 128.0f / 255.0f;
         data[2] = alphaRef;
         data[3] = dev.depthBias;
-        const uint32_t color = dev.clearColorArgb;
+        const uint32_t color = Daylight_Backdrop(dev.clearColorArgb);
         data[4] = (float)((color >> 16) & 0xFF) / 255.0f;
         data[5] = (float)((color >> 8) & 0xFF) / 255.0f;
         data[6] = (float)(color & 0xFF) / 255.0f;
         data[7] = (float)((color >> 24) & 0xFF) / 255.0f;
-        const uint32_t fog = dev.fogColorArgb;
-        data[8]  = (float)((fog >> 16) & 0xFF) / 255.0f;
-        data[9]  = (float)((fog >> 8) & 0xFF) / 255.0f;
-        data[10] = (float)(fog & 0xFF) / 255.0f;
+        DX11_FogNow(dev, data + 8, data + 12, data + 13);
         data[11] = (dev.fogEnabled && dev.fogDensity > 0.0f) ? 1.0f : 0.0f;
-        data[12] = dev.fogDensity;
-        data[13] = dev.fogScale;
         data[14] = dev.emissive;
         data[15] = dev.emissiveThreshold;
         data[16] = dev.emissivePower;
         data[17] = dev.a2cActive ? 1.0f : 0.0f;
         data[18] = dev.hardCutoutActive ? 1.0f : 0.0f;
         data[19] = dev.sunMaskDraw ? 1.0f : 0.0f;   // MAT16: sun sprite inside a capture
-        data[20] = dev.glowShare; data[21] = (float)dev.cutoutEdge; data[22] = data[23] = 0.0f;
+        data[20] = dev.glowShare; data[21] = (float)dev.cutoutEdge; data[22] = dev.night[0]; data[23] = dev.night[1];
+        for (int i = 0; i < 4; ++i) data[24 + i] = dev.dayl[i];
         dev.context->Unmap(dev.cbScreen, 0);
     }
 }
@@ -1513,7 +1520,7 @@ void DX11_Clear(DX11Device& dev, bool depthOnly) {
         ctx->OMSetDepthStencilState(depth.Get(), stencil);
         return;
     }
-    const uint32_t color = dev.clearColorArgb;
+    const uint32_t color = Daylight_Backdrop(dev.clearColorArgb);
     float clearColor[4] = {
         (float)((color >> 16) & 0xFF) / 255.0f,
         (float)((color >> 8) & 0xFF) / 255.0f,

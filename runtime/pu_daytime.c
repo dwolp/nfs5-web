@@ -150,9 +150,6 @@ static void evolution_width(CPU *c, uint32_t text){
  * table, the career's lists and the online pages; not the rows of an open list, the test drive, the records or "24 hours").
  * 0 = the plain name */
 uint32_t pu_daytime_track_name(CPU *c, uint32_t id){
-#ifndef __wasm__
-    return 0;             /* the native renderer has no night of its own yet (pu_night.c): every race has the track's own light */
-#endif
     static struct { uint32_t id, text; int row, rev; } made[512]; static int n;
     const uint32_t ret = MR32(c->esp);
     uint32_t list = 0;
@@ -188,6 +185,9 @@ uint32_t pu_daytime_track_name(CPU *c, uint32_t id){
             if (MR8(rec + 0x35u) == 4u || (!fixed && (MR8(rec + 0x36u) < 1u || MR8(rec + 0x36u) > 2u))) return 0;
             if (!fixed) row = MR8(rec + 0x36u) - 1;
         }
+#ifndef __wasm__
+        if (row == own_row(dir)) return 0;            /* only a race in another light than the track's own says so */
+#endif
         const int rev = ret == 0x004FCFC3u && event_reverse(c);
         for (int i = 0; i < n; i++) if (made[i].id == id && made[i].row == row && made[i].rev == rev){
             if (ret == 0x004FCFC3u) evolution_width(c, made[i].text);

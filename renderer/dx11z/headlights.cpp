@@ -20,6 +20,8 @@ extern "C" int pu_head_boxes(float* o, int max);
 extern "C" int pu_bot_lamps(float* o, int max);
 extern "C" uint32_t pu_lamp_col_me(void);
 extern "C" void pu_dusk_lamps(float dark);
+extern "C" double lm_time_of_day(void);
+extern "C" float lm_night(void);
 
 namespace {
 const char kHead[] =
@@ -66,6 +68,7 @@ PS_OUTPUT PSHead(PS_HEAD h) {
         r.rgb = wetRoad(saturate(r.rgb), t.rgb, P, N, h.i.pos.xy);
 #endif
     }
+    r.rgb = LitWindows(r.rgb, h.i);
     r.rgb = ApplyFog(r.rgb, q);
     return Output(r);
 }
@@ -156,6 +159,7 @@ void Head_FrameEdge() {
         g_dark = 0.85f * (x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x));
         if (log && ++k % 300 == 0) fprintf(stderr, "[head] the track's light %.3f mean %.3f: dark %.2f\n", now, mean, g_dark);
     }
+    if (lm_time_of_day() >= 0.0 && !U32(0x0065B928u)) g_dark = 0.85f * lm_night();      // a race by day or by night: the hour says so
     if (Ground_Overcast() && g_dark < 0.3f) g_dark = 0.3f;      // rain: the lamps on
     pu_dusk_lamps(g_dark);
     g_lightSum = g_lightN = 0;

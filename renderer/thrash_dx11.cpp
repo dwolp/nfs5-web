@@ -19,6 +19,7 @@
 #include <math.h>
 #include <cstring>
 
+#include "dx11z/daylight.h"
 #include "dx11z/thrash_api.h"
 #include "dx11z/dx11_device.h"
 #include "dx11z/dx11_texture.h"
@@ -48,7 +49,7 @@ const uint8_t* R_GuestPtrAt(uint32_t guestAddr) {
 static HWND g_win;
 static DWORD g_winThread;        // the thread that owns the window (its messages)
 static int g_currentWindow;
-static long g_frames;
+long g_frames;
 static uint8_t g_dik[256];          // DirectInput keyboard state (0x80 = down)
 static volatile LONG g_quit;
 // DirectInput buffered keyboard data (GetDeviceData): DIK, 0x80/0, time, sequence
@@ -284,7 +285,7 @@ void r_flushwindow(void) { if (g_dx.context) g_dx.context->Flush(); }
 
 // BLOOM1: on = 1 the sun, brighter than the lamps (settings.ini glow_sun), 2 its lens flares: spots in the lens do not glow
 extern "C" void r_capture_sun(int on) {
-    g_dx.sunHidden = on != 0 && Ground_Overcast();
+    g_dx.sunHidden = on != 0 && (Ground_Overcast() || Daylight_NoSun());
     if (g_dx.captureAlphaMask) { g_dx.sunSpriteDraw = on != 0; State_ApplyBlend(); return; }   // REFLECT1: the cube keeps the sun in its alpha
     static float share = -1.0f;
     if (share < 0.0f) share = ReadDisplayIniFloat("glow_sun", 10.0f);
