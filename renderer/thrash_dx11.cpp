@@ -26,6 +26,7 @@
 #include "dx11z/dx11_draw.h"
 #include "dx11z/car_fx.h"
 #include "dx11z/headlights.h"
+#include "dx11z/ground_fx.h"
 #include "dx11z/log.h"
 
 extern "C" uint8_t* g_mem;
@@ -312,7 +313,7 @@ extern "C" void r_sky_drawn(void) {
 // the race HUD's passes (pu_ext.c sub_00425950): into the box in the middle of a wide screen
 extern float g_drawBoxK; extern int g_drawBoxW, g_drawBoxH;
 extern "C" void pu_hud_box(float*);
-void r_hud_draw(int w0) { Draw_FlushGlass(); unsigned gw, gh; metal_game_size(&gw, &gh); g_drawBoxW = w0; g_drawBoxH = (int)gh; if (w0 > 0) pu_hud_box(&g_drawBoxK); else g_drawBoxK = 1.0f; }
+void r_hud_draw(int w0) { Draw_FlushGlass(); if (w0 > 0) Ground_SceneDone(); unsigned gw, gh; metal_game_size(&gw, &gh); g_drawBoxW = w0; g_drawBoxH = (int)gh; if (w0 > 0) pu_hud_box(&g_drawBoxK); else g_drawBoxK = 1.0f; }
 void r_clip(int x1, int y1, int x2, int y2) {
     Draw_FlushGlass();
     if (g_drawBoxK < 1.0f && x2 - x1 < g_drawBoxW * 0.95f) {
@@ -457,6 +458,7 @@ void r_pageflip(void) {
     ShotIfWanted();
     CarFx_FrameEdge(true);
     Head_FrameEdge();
+    Ground_FrameEdge();
     // the GPU wait without the guest lock: the game's timer, sound and window
     // threads would otherwise stall for the whole vsync wait every frame
     // (frontend animations ran slow and jerky, the cursor lagged)

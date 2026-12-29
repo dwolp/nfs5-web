@@ -638,8 +638,12 @@ int pu_night_rain(void){ return g_rain && g_np && !g_idle && g_force < 0.0f && l
 void sub_0045a8e0_orig(CPU *);
 static float roof_at(const float *p);
 #define RAIN_AMOUNT 0.55      /* user 2026-12-18: 0.8 was 1.5 x too much */
+static float g_rain_now; static uint32_t g_rain_at;
+/* the rain on the player's stretch of the track, 0..1 (renderer/dx11z/ground_fx.cpp: wet roads); it is asked for once a step */
+float pu_rain(void){ return MR32(0x00606AC4u) - g_rain_at < 64u ? g_rain_now : 0.0f; }
 void sub_0045a8e0(CPU *restrict c){
     sub_0045a8e0_orig(c);
+    g_rain_now = (float)c->st[c->top & 7]; g_rain_at = MR32(0x00606AC4u);
     const float set = pu_look(NL_RAIN);                /* TOD2: the night tool's rain; below 0 = the track's own */
     if (set < 0.0f && !pu_night_rain()) return;
     float lm_rain(void);
@@ -657,6 +661,7 @@ void sub_0045a8e0(CPU *restrict c){
                     lm_race_seconds(), (double)p[0], (double)p[1], (double)p[2], under ? "no rain" : "the rain again"); }
     }
     c->st[c->top & 7] = d < 0.0 ? 0.0 : d;
+    g_rain_now = (float)c->st[c->top & 7];
 }
 
 /* NIGHT4: a night track with a made day (GameData\Track\<dir>.ncl, flags bit 0): the "24 hours" lists keep it

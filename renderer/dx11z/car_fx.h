@@ -15,5 +15,7 @@ void CarFx_Constants(CarConstants& k);
 bool CarFx_Begin(int kind, const CarConstants& k, int paintSlot);   // shaders, constants, textures
 void CarFx_End();
 bool CarFx_TakeArmed();                     // the game's own reflection layer comes next
+struct ID3D11ShaderResourceView;
+ID3D11ShaderResourceView* CarFx_Cube();    // the surroundings, null until a whole cube is there
 void CarFx_FrameEdge(bool begin);           // round the page flip
 void CarFx_Shutdown();

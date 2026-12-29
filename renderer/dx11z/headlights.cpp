@@ -8,6 +8,7 @@
 #include <string>
 #include "headlights.h"
 #include "bloom.h"
+#include "ground_fx.h"
 #include "dx11_device.h"
 #include "dx11_shaders.h"
 #include "log.h"
@@ -23,6 +24,9 @@ namespace {
 const char kHead[] =
 #include "headlights_hlsl.inc"
 ;
+const char kGround[] =
+#include "ground_hlsl.inc"
+;
 // the track's own shaders (VSMain, PSMain) with the pixel's ray and the light
 const char kTrack[] = R"HLSL(
 struct PS_HEAD { PS_INPUT i; noperspective float3 ray : TEXCOORD2; };
@@ -35,7 +39,17 @@ PS_HEAD VSHead(VS_INPUT v) {
 }
 PS_OUTPUT PSHead(PS_HEAD h) {
     float4 t, r = TrackColor(h.i, t);
-    r.rgb = ApplyFog(r.rgb + t.rgb * headlight(h.ray, h.i.uvq.z), h.i.uvq.z);
+    float q = h.i.uvq.z;
+    float3 P = h.ray / max(q, 1e-6), N = cross(ddx(P), ddy(P));
+    if (q != 1.0 && dot(N, N) > 1e-12 && -P.z < 250.0) {
+        N = normalize(N); if (dot(N, P) > 0.0) N = -N;
+        r.rgb *= carShade(P, smoothstep(0.15, 0.6, dot(h.i.color.rgb, float3(0.299, 0.587, 0.114))));
+        r.rgb += t.rgb * headlight(P, N);
+#ifdef WET
+        r.rgb = wetRoad(saturate(r.rgb), t.rgb, P, N, h.i.pos.xy);
+#endif
+    }
+    r.rgb = ApplyFog(r.rgb, q);
     return Output(r);
 }
 )HLSL";
@@ -48,7 +62,7 @@ float g_tune[20] = {2.1f, 0.103f, 38.0f, 0.71f,  -0.006f, 0.34f, 0.022f, 0.4f,  
 int g_level = -1;
 bool g_failed = false, g_ok = false, g_keyed = false, g_frameNew = true;
 ID3D11VertexShader* g_vs = nullptr;
-ID3D11PixelShader* g_ps = nullptr;
+ID3D11PixelShader *g_ps = nullptr, *g_psWet = nullptr;
 ID3D11Buffer* g_cb = nullptr;
 HeadConstants g_k;
 float g_lampFrame[16]; int g_lampOn = 0;
@@ -60,9 +74,9 @@ template <class T> void Rel(T*& p) { if (p) { p->Release(); p = nullptr; } }
 float F32(uint32_t a) { float f; memcpy(&f, g_mem + a, 4); return f; }
 uint32_t U32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; }
 
-bool Compile(const std::string& src, const char* entry, const char* target, ID3DBlob** b) {
+bool Compile(const std::string& src, const char* entry, const char* target, ID3DBlob** b, const D3D_SHADER_MACRO* defs = nullptr) {
     ID3DBlob* e = nullptr;
-    const bool ok = SUCCEEDED(D3DCompile(src.data(), src.size(), "headlights", nullptr, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, b, &e));
+    const bool ok = SUCCEEDED(D3DCompile(src.data(), src.size(), "headlights", defs, nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, b, &e));
     if (!ok) { fprintf(stderr, "[head] %s: %s\n", entry, e ? (const char*)e->GetBufferPointer() : "?"); Log("HEAD1: %s: %s", entry, e ? (const char*)e->GetBufferPointer() : "?"); }
     Rel(e);
     return ok;
@@ -70,15 +84,18 @@ bool Compile(const std::string& src, const char* entry, const char* target, ID3D
 bool Setup() {
     if (g_cb) return true;
     if (g_failed || !g_dx.device) return false;
-    const std::string src = std::string(g_shaderSource) + kHead + kTrack;
-    ID3DBlob *v = nullptr, *p = nullptr;
-    bool ok = Compile(src, "VSHead", "vs_4_0", &v) && Compile(src, "PSHead", "ps_4_0", &p);
+    const std::string src = std::string(g_shaderSource) + kHead + kGround + kTrack;
+    ID3DBlob *v = nullptr, *p = nullptr, *w = nullptr;
+    const bool ms = g_dx.msaaSamples > 1;
+    const D3D_SHADER_MACRO dry[] = {{ms ? "MS" : "NO_MS", "1"}, {}}, wet[] = {{ms ? "MS" : "NO_MS", "1"}, {"WET", "1"}, {}};
+    bool ok = Compile(src, "VSHead", "vs_4_0", &v) && Compile(src, "PSHead", "ps_5_0", &p, dry) && Compile(src, "PSHead", "ps_5_0", &w, wet);
     ok = ok && SUCCEEDED(g_dx.device->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &g_vs)) &&
-         SUCCEEDED(g_dx.device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &g_ps));
-    Rel(v); Rel(p);
+         SUCCEEDED(g_dx.device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &g_ps)) &&
+         SUCCEEDED(g_dx.device->CreatePixelShader(w->GetBufferPointer(), w->GetBufferSize(), nullptr, &g_psWet));
+    Rel(v); Rel(p); Rel(w);
     D3D11_BUFFER_DESC bd = {sizeof(HeadConstants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
     ok = ok && SUCCEEDED(g_dx.device->CreateBuffer(&bd, nullptr, &g_cb));
-    if (!ok) { g_failed = true; Rel(g_vs); Rel(g_ps); Rel(g_cb); Log("HEAD1: could not be set up, off"); return false; }
+    if (!ok) { g_failed = true; Rel(g_vs); Rel(g_ps); Rel(g_psWet); Rel(g_cb); Log("HEAD1: could not be set up, off"); return false; }
     if (const char* e = getenv("HEADTUNE")) {              // index=value,... (for trying out)
         int i; float x; while (sscanf(e, "%d=%f", &i, &x) == 2) { if (i >= 0 && i < 20) g_tune[i] = x; e = strchr(e, ','); if (!e) break; ++e; }
     }
@@ -127,13 +144,14 @@ void Head_FrameEdge() {
 }
 
 bool Head_Ready() {
-    if (!r_headlights() || U32(0x0065B928u) || !Setup()) return false;
+    if ((!r_headlights() && !Ground_On()) || U32(0x0065B928u) || !Setup()) return false;
     const uint32_t eagl = U32(0x0069E0D4u), engine = U32(0x00628130u);
     const uint32_t view = engine ? U32(engine + 0x10) : 0, cam = view ? U32(view + 0x0C) : 0;
     if (!eagl || !cam) return false;
-    if (g_frameNew) {
+    const bool first = g_frameNew;
+    if (first) {
         g_frameNew = false;
-        g_lampOn = pu_head_frame(g_lampFrame);
+        g_lampOn = r_headlights() ? pu_head_frame(g_lampFrame) : 0;
         if (g_lampOn) {
             memset(g_k.box, 0, sizeof g_k.box); memset(g_k.lamp, 0, sizeof g_k.lamp);
             g_k.n[0] = (float)pu_head_boxes(&g_k.box[0][0], 16);
@@ -142,7 +160,7 @@ bool Head_Ready() {
             if (g_lampFrame[13] + g_lampFrame[14] <= 0 && g_k.n[1] < 0.5f) g_lampOn = 0;
         }
     }
-    if (!g_lampOn) return false;
+    if (!g_lampOn && !Ground_On()) return false;
     Key key;
     memcpy(key.view, g_mem + view + 0xE8, sizeof key.view); memcpy(key.vp, g_mem + eagl + 0x2C, sizeof key.vp);
     key.proj[0] = F32(cam + 0x148); key.proj[1] = -F32(cam + 0x15C); key.proj[2] = -F32(cam + 0x168); key.proj[3] = -F32(cam + 0x16C);
@@ -155,6 +173,7 @@ bool Head_Ready() {
     auto cs = [&](float* o, const float* v) {
         o[0] = R[0] * v[0] + R[1] * v[1] + R[2] * v[2]; o[1] = U[0] * v[0] + U[1] * v[1] + U[2] * v[2]; o[2] = -(F[0] * v[0] + F[1] * v[1] + F[2] * v[2]);
     };
+    GroundView gv; memcpy(gv.R, R, 12); memcpy(gv.U, U, 12); memcpy(gv.F, F, 12); memcpy(gv.pos, c, 12); memcpy(gv.proj, key.proj, 16);
     const float d[3] = {h[0] - c[0], h[1] - c[1], h[2] - c[2]};
     cs(k.p, d); cs(k.f, h + 3); cs(k.r, h + 6); cs(k.u, h + 9);
     k.p[3] = h[13]; k.f[3] = h[14]; k.r[3] = h[15]; k.u[3] = h[12];
@@ -163,16 +182,20 @@ bool Head_Ready() {
     memcpy(k.t, g_tune, sizeof k.t);
     k.t[4][3] = *(int16_t*)(g_mem + 0x00627F3Cu) == 1 ? 1.0f : 0.0f;
     // farther off: the map's or the dials' camera
-    g_ok = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 3600.0f && fabsf(k.proj[0]) > 1e-6f && fabsf(k.proj[1]) > 1e-6f && fabsf(k.vp[2]) > 1e-6f && fabsf(k.vp[3]) > 1e-6f;
+    const bool near60 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 3600.0f;
+    if (!g_lampOn || !near60) { k.p[3] = k.f[3] = 0; k.n[0] = k.n[1] = 0; }
+    g_ok = (near60 || !g_lampOn) && fabsf(k.proj[0]) > 1e-6f && fabsf(k.proj[1]) > 1e-6f && fabsf(k.vp[2]) > 1e-6f && fabsf(k.vp[3]) > 1e-6f;
     static const bool log = getenv("HEADLOG") != nullptr; static int nl = 0;
     if (log && ++nl % 100 == 0) fprintf(stderr, "[head] view ok %d: axle %.2f %.2f %.2f lamps %.0f %.0f night %.2f fwd %.2f %.2f %.2f boxes %.0f others %.0f\n", g_ok, k.p[0], k.p[1], k.p[2], k.p[3], k.f[3], k.u[3], k.f[0], k.f[1], k.f[2], k.n[0], k.n[1]);
     if (g_ok) Upload();
+    if (g_ok && Ground_On()) { memcpy(gv.vp, k.vp, 16); if (first) Ground_NewFrame(gv); Ground_SetView(gv); }
     return g_ok;
 }
 bool Head_BeginTrack() {
     if (!Head_Ready()) return false;
     ID3D11DeviceContext* c = g_dx.context;
-    c->VSSetShader(g_vs, nullptr, 0); c->PSSetShader(g_ps, nullptr, 0);
+    c->VSSetShader(g_vs, nullptr, 0); c->PSSetShader(Ground_Wet() ? g_psWet : g_ps, nullptr, 0);
+    if (Ground_On()) Ground_Bind();
     c->VSSetConstantBuffers(2, 1, &g_cb); c->PSSetConstantBuffers(2, 1, &g_cb);
     return true;
 }
@@ -184,4 +207,4 @@ void Head_BindForCars() {
     ID3D11Buffer* b = Head_Ready() ? g_cb : nullptr;       // none bound reads as zero: no lamps
     g_dx.context->PSSetConstantBuffers(2, 1, &b);
 }
-void Head_Shutdown() { Rel(g_vs); Rel(g_ps); Rel(g_cb); g_keyed = false; g_frameNew = true; }
+void Head_Shutdown() { Rel(g_vs); Rel(g_ps); Rel(g_psWet); Rel(g_cb); g_keyed = false; g_frameNew = true; }

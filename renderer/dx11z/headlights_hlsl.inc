@@ -148,12 +148,9 @@ float2 botCar(float3 P, float3 N, float3 V, float ks, float rough) {
     e = e / sqrt(1.0 + e * e / 1.44);
     return float2(e, sp) * h0.x * hN.z;
 }
-// everything on a pixel of the track: its place from its ray and depth, its normal from its neighbours'
-float3 headlight(float3 ray, float q) {
-    float3 P = ray / max(q, 1e-6), N = cross(ddx(P), ddy(P));
-    if (q == 1.0 || dot(N, N) < 1e-12 || -P.z > 200.0) return 0.0;
-    N = normalize(N);
-    if (dot(N, P) > 0.0) N = -N;
+// everything on a pixel of the track
+float3 headlight(float3 P, float3 N) {
+    if (hP.w + hF.w + hN.y <= 0.0 || -P.z > 200.0) return 0.0;
     float bl = botLamps(P, N);
     return headAt(P, N, -normalize(P), 0.0, 1.0).rgb + g_bt * bl;
 }

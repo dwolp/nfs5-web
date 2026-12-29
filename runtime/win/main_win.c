@@ -124,6 +124,8 @@ static int app_layout(void){
                       "; the surroundings reflected in the cars' paint and windows: 0 = off (as in 2000), 1 = on\nreflections=1\n"
                       "; the headlights light the road, the walls and the cars: 0 = the game's own (as in 2000), 1 = on\nheadlights=1\n"
                       "; the outlines of trees, fences and skylines: 0 = blocky (as in 2000), 1 = smooth\nsmooth_edges=1\n"
+                      "; the cars' shadows: 0 = a dark patch (as in 2000), 1 = their real shape\ncar_shadows=1\n"
+                      "; wet roads that mirror the surroundings while it rains: 0 = off (as in 2000), 1 = on\nwet_roads=1\n"
                       "[game]\n"
                       "; 1 = play the two intro films at the start (Esc skips one)\nintro=0\n"
                       "; 0 = the plain game: no High Stakes tracks, no Hot Pursuit\nextras=1\n", f); fclose(f); } }

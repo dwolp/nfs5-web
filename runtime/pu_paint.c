@@ -515,6 +515,43 @@ int pu_head_cars(float *out, int max){
     return k;
 }
 
+/* GROUND1 (renderer/dx11z/ground_fx.cpp): every car on the road for its shadow. 16 floats each: its place as drawn (3), its rows right, up,
+ * forward (9), the ground under its wheels, its rear and front end in its own frame, 0; id = the car. sun: the direction to the sun
+ * in the world, its share in the light (0 at night, little in the rain). Count. */
+float pu_rain(void);
+int pu_shadow_cars(float *o, uint32_t *id, int max, float *sun){
+    if (MR32(0x0065B928u) || !MR32(CARS_N_RACERS)) return 0;
+    float L[3] = { 0.0f, -1.0f, 0.0f };
+    const uint32_t sky = MR32(0x006115CCu);
+    if (sky) memcpy(L, g_mem + sky + 0x48, 12);
+    const float l = sqrtf(L[0] * L[0] + L[1] * L[1] + L[2] * L[2]);
+    if (!(l > 1e-6f)){ L[0] = L[2] = 0.0f; L[1] = -1.0f; }
+    for (int k = 0; k < 3; k++) sun[k] = l > 1e-6f ? -L[k] / l : -L[k];
+    sun[3] = MR32(0x00628A28u) ? 0.0f : 0.62f * (1.0f - 0.85f * fminf(1.0f, 2.0f * pu_rain()));
+    int n = (int)MR32(CARS_N_CARS), k = 0; if (n > CARS_MAX) n = CARS_MAX;
+    for (int i = 0; i < n && k < max; i++){
+        const uint32_t car = MR32(CARS_L_CARS + 4u * (uint32_t)i);
+        if (!head_ptr(car) || !MR8(car + 0x7Fu) || !head_ptr(MR32(car + 0x74Cu))) continue;
+        float *p = o + 16 * k, fr[3], re[3];
+        memcpy(p, g_mem + car + 0x330, 12); memcpy(p + 3, g_mem + car + 0x364, 36);
+        axle_local(car, fr, re);
+        p[12] = 0.5f * (fr[1] + re[1]); p[13] = re[2] - 0.85f; p[14] = fr[2] + 0.85f; p[15] = 0.0f;
+        int bad = !(p[14] - p[13] > 2.0f && p[14] - p[13] < 9.0f);
+        for (int a = 0; a < 16; a++) if (!(p[a] == p[a]) || fabsf(p[a]) > 1e6f) bad = 1;
+        if (!bad) id[k++] = car;
+    }
+    return k;
+}
+#ifndef __wasm__
+/* 0043B820: the game's own patch under a car (ecx = its picture, +F4 the car) */
+int r_car_shadow_ours(uint32_t car) __attribute__((weak));
+void sub_0043b820_orig(CPU *);
+void sub_0043b820(CPU *restrict c){
+    if (r_car_shadow_ours && r_car_shadow_ours(MR32(c->ecx + 0xF4u))){ POP32(c->eip); return; }
+    sub_0043b820_orig(c);
+}
+#endif
+
 /* HEAD2: the other cars as boxes for the beams' shadows (r_web.c head_boxes, renderer.ts headShadow), in the player's car frame of
  * pu_head_frame (x right, y up, z forward from the front axle's middle): 12 floats each = centre (3), half width; its right axis (3),
  * half height; its up axis (3), half length (forward = right x up in the shader; the slab test takes either sign). The box sits a

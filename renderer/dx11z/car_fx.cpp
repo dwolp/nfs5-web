@@ -421,6 +421,7 @@ extern "C" void r_capture_mips(int face) {
     s->Release();
 }
 
+ID3D11ShaderResourceView* CarFx_Cube() { return g_ready && g_faces >= 6 ? g_cubeSrv : nullptr; }
 bool CarFx_On() { return r_reflections() > 0; }
 bool CarFx_Drawing() { return g_level != 0 && !g_carFxCapture && CarFx_On() && (State_RaceVideoMode() || Menu()); }
 int  CarFx_Kind(int slot) { return slot >= 0 && slot < kSlots ? g_map[slot].kind : 0; }
