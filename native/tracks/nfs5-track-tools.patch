@@ -1,0 +1,36 @@
+diff --git a/tools/track/nfs5_fsh.py b/tools/track/nfs5_fsh.py
+index b456ea3..a3880fd 100644
+--- a/tools/track/nfs5_fsh.py
++++ b/tools/track/nfs5_fsh.py
+@@ -54,14 +54,19 @@ SOFT_ALPHA_TEXTURE_IDS = {
+     'hometown': frozenset((19,)),
+     # Dolphin Cove / source directory Coastal: LRAY is already ARGB8888 with
+     # a genuine graduated alpha channel and must bypass finish_alpha().
+-    'coastal': frozenset((160,)),
++    # YBM1 / YBM2: the lighthouse's turning beam. YBM1 is a 2x2 palette bitmap
++    # without alpha: SOFT_FLAT_ALPHA gives it YBM2's level where the two meet.
++    'coastal': frozenset((160, 200, 201)),
+ }
++SOFT_FLAT_ALPHA = {('coastal', 200): 232}
+ 
+ # Per-track intensity tuning for translucent effects.  Dolphin Cove's native
+ # LRAY was authored for the NFS4 renderer and is about four times too bright
+ # through PU's FakeSort/SrcAlpha path.
+ SOFT_ALPHA_DIVISORS = {
+     ('coastal', 160): 4,
++    ('coastal', 200): 6,
++    ('coastal', 201): 6,
+ }
+ 
+ 
+@@ -381,6 +386,10 @@ def converted_textures(src_path, sfx_path=None):
+             w, h, bgra = ensure_square_pot(w, h, bgra)
+         if track_name == 'hometown' and i in soft_ids:
+             bgra = soft_mask_to_alpha(bgra)
++        flat = SOFT_FLAT_ALPHA.get((track_name, i))
++        if flat is not None:
++            bgra = bytearray(bgra)
++            bgra[3::4] = bytes((flat,)) * (len(bgra) // 4)
+         divisor = SOFT_ALPHA_DIVISORS.get((track_name, i), 1)
+         if divisor > 1:
+             bgra = divide_alpha(bgra, divisor)

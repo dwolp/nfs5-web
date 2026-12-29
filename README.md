@@ -1,3 +1,7 @@
+> **This is a fork: a native Windows version, without the browser.** What it adds, how to build it and what is missing:
+> [docs/NATIVE.md](docs/NATIVE.md). You need your own copy of the game. The original project, with the version you can
+> play in the browser, is [12dm1/nfs5-web](https://github.com/12dm1/nfs5-web); the rest of this page is its README.
+
 # Need for Speed: Porsche Unleashed in the browser
 
 <p align="center">
