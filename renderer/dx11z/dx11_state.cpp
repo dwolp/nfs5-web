@@ -127,6 +127,8 @@ void State_SetClip(int x1, int y1, int x2, int y2) {
     ApplyClip();
 }
 
+void State_ReapplyClip() { ApplyClip(); }
+
 // ---- G1v3: state 2 = face culling ----
 // dx7z stores state 2 in [6000C7A8] (60006270: 0 -> 1 "off", 2 -> 0, 1 ->
 // 0x80000000) and culls in software in every triangle loop (60004437..):
@@ -216,7 +218,7 @@ bool State_RaceVideoMode() { return g_raceVideoMode; }
 // AA1: alpha-test references at or above this get alpha-to-coverage.
 static const float kA2CMinAlphaRef = 0.25f;
 static bool AlphaToCoverageWanted(int blend) {
-    return g_dx.msaaSamples > 1 && g_dx.alphaToCoverage && blend == 0 &&
+    return g_dx.msaaSamples > 1 && !g_dx.captureAlphaMask && g_dx.alphaToCoverage && blend == 0 &&
            g_dx.alphaRef >= kA2CMinAlphaRef && g_dx.blendModesA2C[blend] != nullptr;
 }
 static bool HardCutoutWanted(int blend) {

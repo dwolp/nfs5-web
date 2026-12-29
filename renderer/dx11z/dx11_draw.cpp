@@ -13,6 +13,7 @@
 #include "dx11_texture.h"
 #include "car_shading.h"
 #include "car_paint.h"
+#include "car_fx.h"
 #include <math.h>
 const uint8_t* R_GuestPtrAt(uint32_t guestAddr);   // nfs5-web (thrash_dx11.cpp)
 
@@ -335,6 +336,7 @@ void Draw_Shutdown() {
     if (g_dynVB) { g_dynVB->Release(); g_dynVB = nullptr; }
     delete[] g_scratch; g_scratch = nullptr;
     delete[] g_mirrorScratch; g_mirrorScratch = nullptr;
+    CarFx_Shutdown();
 }
 
 // G4: Glide guard band. The game submits some geometry unclipped (the sky
@@ -662,8 +664,66 @@ static void HudBox(DrawVertex* v, int count, D3D11_PRIMITIVE_TOPOLOGY topo) {
     }
 }
 
+// ---- REFLECT1 (car_fx.h): the draws on a car's paint and glass pages ----
+// The windows' reflection waits for the end of its view: the car draws its interior after some of its windows.
+struct GlassDraw { CarConstants k; int slot, first, n, zcmp; ID3D11RasterizerState* rs; D3D11_RECT clip; };
+static const int kGlassDraws = 256, kGlassVerts = 32768;
+static GlassDraw g_glassDraw[kGlassDraws];
+static DrawVertex* g_glassV = nullptr;
+static int g_glassN = 0, g_glassNv = 0;
+static int g_fxKind = CARFX_NONE, g_fxSlot = -1;     // set by CarTriMesh for its FlushVerts
+
+void Draw_FlushGlass() {
+    if (!g_glassN) return;
+    const int n = g_glassN; g_glassN = 0; g_glassNv = 0;
+    ID3D11DeviceContext* c = g_dx.context;
+    if (!c) return;
+    ID3D11BlendState* blend = g_dx.boundBlend;
+    ID3D11DepthStencilState* ds = nullptr; UINT ref = 0; ID3D11RasterizerState* rs = nullptr;
+    D3D11_RECT clip[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT nc = ARRAYSIZE(clip);
+    ID3D11ShaderResourceView* t0 = nullptr;
+    c->OMGetDepthStencilState(&ds, &ref); c->RSGetState(&rs); c->RSGetScissorRects(&nc, clip); c->PSGetShaderResources(0, 1, &t0);
+    for (int i = 0; i < n; ++i) {
+        const GlassDraw& q = g_glassDraw[i];
+        if (!CarFx_Begin(CARFX_GLASS, q.k, q.slot)) continue;
+        c->OMSetDepthStencilState(g_dx.depthStates[q.zcmp][0], 0);
+        c->RSSetState(q.rs); c->RSSetScissorRects(1, &q.clip);
+        SubmitVerts(g_glassV + q.first, q.n, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    }
+    CarFx_End();
+    DX11_SetBlend(g_dx, blend);
+    c->OMSetDepthStencilState(ds, ref); c->RSSetState(rs); c->RSSetScissorRects(nc, clip); c->PSSetShaderResources(0, 1, &t0);
+    if (ds) ds->Release(); if (rs) rs->Release(); if (t0) t0->Release();
+}
+static void DeferGlass(const DrawVertex* v, int n, int slot) {
+    if (n <= 0 || n > kGlassVerts) return;
+    if (g_glassN >= kGlassDraws || g_glassNv + n > kGlassVerts) Draw_FlushGlass();
+    if (!g_glassV) g_glassV = new DrawVertex[kGlassVerts];
+    GlassDraw& q = g_glassDraw[g_glassN++];
+    CarFx_Constants(q.k);
+    q.slot = slot; q.first = g_glassNv; q.n = n;
+    q.zcmp = g_dx.depthComparison == 1 ? 3 : g_dx.depthComparison;      // over the game's own glass at the same depth
+    ID3D11RasterizerState* rs = nullptr; g_dx.context->RSGetState(&rs); q.rs = rs; if (rs) rs->Release();   // one of the renderer's own, it stays
+    UINT one = 1; q.clip = {}; g_dx.context->RSGetScissorRects(&one, &q.clip);
+    memcpy(g_glassV + g_glassNv, v, (size_t)n * sizeof(DrawVertex));
+    g_glassNv += n;
+}
+
 static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY topo) {
     if (count <= 0 || !g_dx.context) return;
+    // a 2D piece, smoke, a decal: the view's windows come first
+    if (g_glassN && ((verts[0].w == 1.0f && (count < 2 || verts[1].w == 1.0f) && (count < 3 || verts[2].w == 1.0f)) ||
+                     (!g_dx.depthWrite && CarFx_Kind(Tex_BoundSlot()) != CARFX_GLASS))) Draw_FlushGlass();
+    int fx = g_fxKind, fxSlot = g_fxSlot;
+    if (!fx && topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && CarFx_Drawing()) {
+        fxSlot = Tex_BoundSlot(); fx = CarFx_Kind(fxSlot);
+        if (fx == CARFX_GLASS) {     // the menus' rooms use the page too: a car's corners carry normals
+            bool car = false;
+            for (int i = 0; i < count && !car; ++i) car = (verts[i].specular & 0xFF) != 0;
+            if (car) { DrawVertex* t = g_mirrorScratch; memcpy(t, verts, (size_t)count * sizeof(DrawVertex)); const int k = GuardBandFilter(t, count); DeferGlass(t, k, fxSlot); }
+            fx = CARFX_NONE;
+        }
+    }
     if (g_drawBoxK < 1.0f) HudBox(verts, count, topo);
     // HZ4: NFS4 scrolling texture (waterfalls, Dolphin Cove water).
     if (const float dv = TexAnim_VOffset(Tex_BoundSlot()))
@@ -673,7 +733,7 @@ static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY to
     if (topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST) {
         count = GuardBandFilter(verts, count);
         if (count <= 0) return;
-        AssignUiUvRects(verts, count);
+        if (!fx) AssignUiUvRects(verts, count);
     }
     // HZ6: a keyed cutout in the sorted queue (no depth write) goes hard only
     // while every vertex is opaque; a fading object keeps its blend.
@@ -778,7 +838,7 @@ static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY to
             State_OverrideCutoutClamp(true);
             // MAT11: a material draw carries its smooth normal in rect and the
             // material shader has no UV inset: keep WRAP, leave rect alone.
-            for (int t = 0; !g_materialDraw && t + 2 < count; t += 3) {
+            for (int t = 0; !g_materialDraw && !fx && t + 2 < count; t += 3) {
                 DrawVertex* v = verts + t;
                 float lo0 = v[0].u, hi0 = v[0].u, lo1 = v[0].v, hi1 = v[0].v;
                 for (int i = 1; i < 3; i++) {
@@ -795,7 +855,10 @@ static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY to
         }
     }
 
+    CarConstants fxk;
+    if (fx) { CarFx_Constants(fxk); if (!CarFx_Begin(fx, fxk, fxSlot)) fx = CARFX_NONE; }
     SubmitVerts(verts, count, topo);
+    if (fx) CarFx_End();
     if (tilingCutout) State_OverrideCutoutClamp(false);
     if (hardSuppressed) State_SuppressHardCutout(false);
 }
@@ -963,8 +1026,70 @@ static int BuildTriMesh(int count, const void* indices, const THRASH_Vertex* ver
     return numVerts;
 }
 
+// REFLECT1: the corners the game's clipper made have no normal of their own (as ResolveClipCodes, FillMissingCarNormals above): a copy
+// of a model corner takes that corner's, another one the nearest's on the screen.
+static void CarClipNormals(DrawVertex* o, int nv, const uint8_t* ib, const uint8_t* vb) {
+    const uint8_t* eagl = R_GuestPtrAt(0x0069E0D4u);
+    if (eagl && vb == eagl + 0x434) {
+        const int orig = *(const int*)(eagl + 4);
+        if (orig > 0 && orig <= 8192) for (int i = 0; i < nv; ++i) {
+            const int idx = IdxAt(ib, i, g_indexStride);
+            if (idx < orig) continue;
+            const THRASH_Vertex* p = VertAt(vb, idx, g_vertexStride);
+            o[i].specular = 0;
+            for (int j = 0; j < orig; ++j) {
+                const THRASH_Vertex* q = VertAt(vb, j, g_vertexStride);
+                if (q->x == p->x && q->y == p->y && q->z == p->z) { o[i].specular = q->specular; break; }
+            }
+        }
+    }
+    int have = 0;
+    for (int i = 0; i < nv; ++i) have += (o[i].specular & 0xFF) != 0;
+    if (!have || have == nv) return;
+    for (int i = 0; i < nv; ++i) {
+        if (o[i].specular & 0xFF) continue;
+        float best = 3.4e38f; int bi = -1;
+        for (int j = 0; j < nv; ++j) {
+            if (!(o[j].specular & 0xFF)) continue;
+            const float dx = o[j].x - o[i].x, dy = o[j].y - o[i].y, d2 = dx * dx + dy * dy;
+            if (d2 < best) { best = d2; bi = j; }
+        }
+        if (bi >= 0) o[i].specular = o[bi].specular & 0xFFFFFF;
+    }
+}
+// the car page drawn last: the game's own reflection layer draws the same corners again with its sphere map
+static float g_pageXyUv[MAX_VERTS][4];
+static int g_pageN = 0, g_pageSlot = -1;
+static const void *g_pageVb = nullptr, *g_pageIb = nullptr;
+static bool CarTriMesh(int count, const void* indices, const THRASH_Vertex* vertices) {
+    const bool armed = CarFx_TakeArmed();
+    const int slot = Tex_BoundSlot(), kind = CarFx_Kind(slot);
+    if (kind) {
+        const int n = BuildTriMesh(count, indices, vertices, nullptr);
+        DrawVertex* o = g_scratch;
+        CarClipNormals(o, n, (const uint8_t*)indices, (const uint8_t*)vertices);
+        g_pageN = n; g_pageSlot = slot; g_pageVb = vertices; g_pageIb = indices;
+        for (int i = 0; i < n; ++i) { float* p = g_pageXyUv[i]; p[0] = o[i].x; p[1] = o[i].y; p[2] = o[i].u; p[3] = o[i].v; }
+        FlushVerts(o, n, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        return true;
+    }
+    if (!armed || slot < 0 || g_pageSlot < 0 || g_pageVb != vertices || g_pageIb != indices || g_pageN != count * 3 || !CarFx_Kind(g_pageSlot)) return false;
+    const int n = BuildTriMesh(count, indices, vertices, nullptr);
+    DrawVertex* o = g_scratch;
+    for (int i = 0; i < n; ++i) {
+        const float* p = g_pageXyUv[i];
+        if (fabsf(o[i].x - p[0]) > 0.01f || fabsf(o[i].y - p[1]) > 0.01f) return false;
+        o[i].rect[0] = p[2]; o[i].rect[1] = p[3];
+    }
+    g_fxKind = CARFX_MASK; g_fxSlot = g_pageSlot;
+    FlushVerts(o, n, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    g_fxKind = CARFX_NONE; g_fxSlot = -1;
+    return true;
+}
+
 void Draw_TriMesh(int count, void* indices, THRASH_Vertex* vertices) {
     if (count <= 0 || !indices || !vertices) return;
+    if (CarFx_Drawing() && CarTriMesh(count, indices, vertices)) return;
     const bool shade = Materials_ShouldShade();
     // CP1: a batch the game clipped at the screen edge comes from its clip
     // buffer, not the vertex stream the light layer hook armed; on a car paint

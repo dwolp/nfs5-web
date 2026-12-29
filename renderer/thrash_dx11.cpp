@@ -24,6 +24,7 @@
 #include "dx11z/dx11_texture.h"
 #include "dx11z/dx11_state.h"
 #include "dx11z/dx11_draw.h"
+#include "dx11z/car_fx.h"
 #include "dx11z/log.h"
 
 extern "C" uint8_t* g_mem;
@@ -270,11 +271,12 @@ int r_window_mode(int* w, int* h) {
 void r_setstate(int id, int value) { State_Set(id, value); }
 int  r_getstate(int id) { return State_Get(id); }
 void r_window(int idx) { if (idx >= 0 && idx <= 7) g_currentWindow = idx; }
-void r_clearwindow(void) { DX11_Clear(g_dx, g_currentWindow == 3); }
+void r_clearwindow(void) { Draw_FlushGlass(); DX11_Clear(g_dx, g_currentWindow == 3); }
 void r_flushwindow(void) { if (g_dx.context) g_dx.context->Flush(); }
 
 // BLOOM1: on = 1 the sun, brighter than the lamps (settings.ini glow_sun), 2 its lens flares: spots in the lens do not glow
 extern "C" void r_capture_sun(int on) {
+    if (g_dx.captureAlphaMask) { g_dx.sunSpriteDraw = on != 0; State_ApplyBlend(); return; }   // REFLECT1: the cube keeps the sun in its alpha
     static float share = -1.0f;
     if (share < 0.0f) share = ReadDisplayIniFloat("glow_sun", 10.0f);
     const float s = on == 1 ? share : on == 2 ? 0.0f : 1.0f;
@@ -309,8 +311,9 @@ extern "C" void r_sky_drawn(void) {
 // the race HUD's passes (pu_ext.c sub_00425950): into the box in the middle of a wide screen
 extern float g_drawBoxK; extern int g_drawBoxW, g_drawBoxH;
 extern "C" void pu_hud_box(float*);
-void r_hud_draw(int w0) { unsigned gw, gh; metal_game_size(&gw, &gh); g_drawBoxW = w0; g_drawBoxH = (int)gh; if (w0 > 0) pu_hud_box(&g_drawBoxK); else g_drawBoxK = 1.0f; }
+void r_hud_draw(int w0) { Draw_FlushGlass(); unsigned gw, gh; metal_game_size(&gw, &gh); g_drawBoxW = w0; g_drawBoxH = (int)gh; if (w0 > 0) pu_hud_box(&g_drawBoxK); else g_drawBoxK = 1.0f; }
 void r_clip(int x1, int y1, int x2, int y2) {
+    Draw_FlushGlass();
     if (g_drawBoxK < 1.0f && x2 - x1 < g_drawBoxW * 0.95f) {
         const float off = g_drawBoxW * (1.0f - g_drawBoxK) * 0.5f;
         x1 = (int)floorf(x1 * g_drawBoxK + off); x2 = (int)ceilf(x2 * g_drawBoxK + off); }
@@ -372,6 +375,7 @@ static void ShotIfWanted() {
         fprintf(stderr, "[shot] -> %s\n", path);
     }
     delete[] px;
+    if (getenv("R_QUIT") && g_frames == s_at[s_n - 1]) { fflush(stderr); ExitProcess(0); }      // tests: done after the last picture
 }
 
 // R_KEYS=<frame>:<DIK>[,...]: scripted key presses for autotests (held 4 frames),
@@ -429,6 +433,7 @@ static void ScriptedClicks() {
 
 static bool g_softPending;   // a software frame since the last page flip
 void r_pageflip(void) {
+    Draw_FlushGlass();
     g_frames++;
     g_softPending = false;
     if (getenv("MOUSEPOS") && g_frames % 5 == 0) {
@@ -449,6 +454,7 @@ void r_pageflip(void) {
     ScriptedClicks();
     ScriptedKeys();
     ShotIfWanted();
+    CarFx_FrameEdge(true);
     // the GPU wait without the guest lock: the game's timer, sound and window
     // threads would otherwise stall for the whole vsync wait every frame
     // (frontend animations ran slow and jerky, the cursor lagged)
@@ -457,6 +463,7 @@ void r_pageflip(void) {
     DX11_Present(g_dx);
     if (!np) guest_wait_end();
     PumpHostWindow();
+    CarFx_FrameEdge(false);
 }
 
 // the software frame (loading screens): RGB565 in guest memory, drawn as one

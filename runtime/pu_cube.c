@@ -2,7 +2,6 @@
  * camera's spot into one face of a cube, with the game's own view, traversal and flush; the player's car is left out. One face per frame
  * the PC draws all six every second frame, which a browser's frame budget does not hold. ?env=CUBE=0 turns it off; CUBE_EVERY=<n>
  * draws a face every n-th frame (web/src/quality.ts, phones). */
-#ifdef __wasm__
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,11 +31,18 @@ static const float k_rot[6][9] = {
     {-1, 0, 0,   0, 1, 0,   0, 0,-1},   /* -Z */
 };
 
+#ifdef __wasm__
+#define CUBE_OFF 0
+#else
+int r_reflections(void) __attribute__((weak));       /* renderer/dx11z/car_fx.cpp: settings.ini reflections */
+#define CUBE_OFF (!r_reflections || !r_reflections())
+#endif
 int r_cube_faces_per_frame(void);
 void r_cube_face_cost(double ms);
 static void cube_face(CPU *c);
 /* at 00468AA6, after the mirror pass: edi = the race renderer; r_web.c picks how many faces (1..6) by the frame rate */
 void pu_cube_capture(CPU *c){
+    if (CUBE_OFF) return;
     const int n = r_cube_faces_per_frame();
     if (n <= 0) return;      /* a skipped frame: the thread is the limit (r_web.c cube_adapt) */
     struct timespec t0, t1;
@@ -149,6 +155,7 @@ void pu_fe_capture(CPU *c){
     memcpy(rooms, g_fe_rooms, sizeof rooms);
     const uint32_t car = g_fe_car, main_view = g_fe_view;
     g_fe_nrooms = 0; g_fe_car = 0; g_fe_view = 0;
+    if (CUBE_OFF) return;
     if (on < 0){ const char *e = getenv("CUBE"); on = !(e && *e == '0'); }
     if (!on) return;
     const uint32_t room0 = nrooms > 0 ? rooms[0] : 0;
@@ -249,22 +256,3 @@ void sub_00451710(CPU *restrict c){
     MR32(0x00460458u) = MR32(0x00619788u) * 4u / 3u;
     sub_00451710_orig(c);
 }
-#else
-#include "cpu.h"
-#include "decls.h"
-void sub_004d15e0(CPU *restrict c){ sub_004d15e0_orig(c); }
-/* as above: the flare's reference is not taken while the sun is off the screen */
-static int sun_on_screen(uint32_t sun){
-    const float x = MRF32(sun + 0x12C), y = MRF32(sun + 0x130), w = (float)(int32_t)MR32(0x00619784u), h = (float)(int32_t)MR32(0x00619788u);
-    return x >= 3.0f && y >= 3.0f && x <= w - 3.0f && y <= h - 3.0f;
-}
-void sub_00460290(CPU *restrict c){
-    const uint32_t sun = c->ecx;
-    const int off = sun && MR32(sun + 0x144) == 0 && !sun_on_screen(sun);
-    if (off) MR32(sun + 0x144) = 3;
-    sub_00460290_orig(c);
-    if (off) MR32(sun + 0x144) = 0;
-}
-void sub_00460460(CPU *restrict c){ sub_00460460_orig(c); }
-void sub_00451710(CPU *restrict c){ MR32(0x00460458u) = MR32(0x00619788u) * 4u / 3u; sub_00451710_orig(c); }   /* round on a wide screen, as above */
-#endif

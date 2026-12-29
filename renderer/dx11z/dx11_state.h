@@ -37,6 +37,7 @@ void State_SuppressHardCutout(bool on);
 void State_OverrideCutoutClamp(bool skip);
 // G5: the game's clip rectangle (THRASH_clip) in logical coordinates; sets the scissor.
 void State_SetClip(int x1, int y1, int x2, int y2);
+void State_ReapplyClip();   // REFLECT1: another target
 
 extern int g_vertexStride;
 extern int g_indexStride;

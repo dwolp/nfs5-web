@@ -78,11 +78,11 @@ int pu_hook(CPU *c, uint32_t ip){
         pu_cars_setup_hook(ip); return 1;             /* CARS1: the moved carInfo follows the setup block */
     case 0x414E1Cu: pu_cars_smack_cap(); return 1;   /* CARS2: roadside objects + cars <= 128 */
     case 0x415C7Fu: pu_interp_restore(); return 1;
-#ifdef __wasm__
     case 0x468AA6u: pu_cube_capture(c); return 1;
     case 0x4D2FEAu: pu_fe_begin_view(c); return 1;
-    case 0x5725A5u: pu_text_tile(c); return 1;
     case 0x4D3091u: pu_fe_capture(c); return 1;
+#ifdef __wasm__
+    case 0x5725A5u: pu_text_tile(c); return 1;
     case 0x45D6F6u: case 0x45D25Cu: r_capture_sun(1); { void lm_sun(uint32_t); lm_sun(c->ecx); } return 1;   /* the sun and the flares: their light goes into the cube's alpha; LM2 the sun's course */
     case 0x45D6FBu: r_capture_sun(0); { void pu_fireworks_sky(uint32_t); pu_fireworks_sky(c->ebx); } return 1;   /* FW1: NFS4's fireworks, in the sky pass after the sun (ebx = the sky) */
     case 0x45D261u: r_capture_sun(0); return 1;

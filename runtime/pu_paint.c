@@ -1,4 +1,4 @@
-/* Car paint for every car (PC wrapper car_paint.cpp CP1, car_shading.cpp CAR1). Browser only.
+/* Car paint for every car (PC wrapper car_paint.cpp CP1, car_shading.cpp CAR1). The browser, and the native build with reflections on.
  * - The page builder 00443F60 tints a car's page with 00444130: a grey source texel whose palette alpha names a colour band becomes band
  *   colour x source red. Each tinted texel is recorded (band, red, the texel the blit writes); when the page is uploaded the record is
  *   checked against the uploaded data (numbers, plates drawn later fall out) and becomes a paint map (R = paint, G = shine kept: source
@@ -6,6 +6,11 @@
  * - The car light layer 00446530 lights every car batch from its object normals; after it the camera-space normal of each output vertex
  *   goes into the vertex's specular dword (zero for cars in the game), one byte per axis, which the paint shader decodes. */
 #ifdef __wasm__
+#define PAINT_OFF 0
+#else
+int r_reflections(void) __attribute__((weak));       /* renderer/dx11z/car_fx.cpp: settings.ini reflections */
+#define PAINT_OFF (!r_reflections || !r_reflections())
+#endif
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -701,6 +706,7 @@ int pu_bot_lamps(float *out, int max){
 void pu_rims_page(void); void pu_rims_blit(CPU *c);      /* PARTS1: another car's rim (runtime/pu_rims.c) */
 /* 00443F60, the page builder: thiscall(file, page, fmt) ret 0C */
 void sub_00443f60(CPU *restrict c){
+    if (PAINT_OFF){ sub_00443f60_orig(c); return; }
     const int outer = g_file;
     pu_rims_page();
     g_serial++;
@@ -712,6 +718,7 @@ void sub_00443f60(CPU *restrict c){
 }
 /* 00444130, the tinting blit: cdecl(page, image, tint, fmt, bands, x, y) */
 void sub_00444130(CPU *restrict c){
+    if (PAINT_OFF){ sub_00444130_orig(c); return; }
     uint32_t a[7];
     pu_rims_blit(c);
     for (int i = 0; i < 7; i++) a[i] = MR32(c->esp + 4 + 4u * (uint32_t)i);
@@ -852,7 +859,7 @@ void lm_ambient_push(void); void lm_ambient_pop(void);
 void sub_00446530(CPU *restrict c){
     const uint32_t layer = c->ecx;
     lm_ambient_push(); sub_00446530_orig(c); lm_ambient_pop();         /* TOD1: the ambient at night (pu_lemans.c) */
-    if (g_cam_capture || !layer) return;
+    if (PAINT_OFF || g_cam_capture || !layer) return;
     const uint32_t eagl = MR32(0x0069E0D4u), engine = MR32(0x00628130u);
     const uint32_t view = engine ? MR32(engine + 0x10) : 0;
     if (!eagl || !view) return;
@@ -904,19 +911,3 @@ void sub_00446530(CPU *restrict c){
         if (ib){ memo[src] = code; have[src] = 1; }
     }
 }
-#else
-#include "cpu.h"
-#include "decls.h"
-/* native builds: the game's own functions */
-void sub_00443f60(CPU *restrict c){ sub_00443f60_orig(c); }
-void sub_00444130(CPU *restrict c){ sub_00444130_orig(c); }
-void sub_00446530(CPU *restrict c){ sub_00446530_orig(c); }
-int pu_wheel_cars(float *out, float *spins, int max){ (void)out; (void)spins; (void)max; return 0; }
-int pu_head_frame(float *o){ (void)o; return 0; }
-int pu_head_old(float *o){ (void)o; return 0; }
-int pu_head_cars(float *o, int max){ (void)o; (void)max; return 0; }
-int pu_head_boxes(float *o, int max){ (void)o; (void)max; return 0; }
-int pu_bot_lamps(float *o, int max){ (void)o; (void)max; return 0; }
-uint32_t pu_lamp_col_me(void){ return 0; }
-void pu_pathrec(void){}
-#endif

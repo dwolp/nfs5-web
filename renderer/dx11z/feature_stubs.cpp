@@ -44,22 +44,16 @@ bool CarMirror_Plane(float[3], float*) { return false; }
 void CarMirror_CountDraw(int) {}
 void CarMirror_AddRoadSample(const float[3], const float[3]) {}
 
-// ---- car paint (CP1) ----
-void CarPaint_OnFree(int) {}
-void CarPaint_OnUpload(int, const void*, int, int, int, const char*) {}
+// ---- car paint (CP1), scene probe: car_fx.cpp (REFLECT1); what is left here belongs to the PC mod's material path ----
 void CarPaint_OnUpdateRect(int, int, int, int, int) {}
-void CarPaint_OnResetAll() {}
 void CarPaint_NoteCarDraw(int, int, bool, int, int) {}
 ID3D11ShaderResourceView* CarPaint_SlotSrv(int) { return nullptr; }
 
 // ---- car shading (CAR1) ----
 void  CarShading_DecodeNormal(uint32_t, float n[3]) { n[0] = 0.0f; n[1] = 1.0f; n[2] = 0.0f; }
-float CarShading_SectionAmbient() { return 1.0f; }
 
 // ---- scene probe (R1 cube capture) ----
-bool SceneProbe_Active() { return false; }
 bool SceneProbe_MainViewActive() { return true; }
-bool SceneProbe_CubemapHdr() { return false; }
 void SceneProbe_NoteCaptureDraw(bool) {}
 
 // ---- motion blur (MB1) ----

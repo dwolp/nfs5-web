@@ -1521,7 +1521,7 @@ void DX11_Clear(DX11Device& dev, bool depthOnly) {
     // which marked the whole cube as sun and dimmed all reflections to
     // sun_reflection; clear it to "no sun" instead.
     if (dev.captureAlphaMask) clearColor[3] = 0.0f;
-    if (!depthOnly && dev.rtv) { dev.context->ClearRenderTargetView(dev.rtv, clearColor); Bloom_Clear(dev); }
+    if (!depthOnly && dev.rtv) { dev.context->ClearRenderTargetView(dev.rtv, clearColor); if (!dev.captureAlphaMask) Bloom_Clear(dev); }
     if (dev.dsv) dev.context->ClearDepthStencilView(dev.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
 }
 

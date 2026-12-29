@@ -14,6 +14,7 @@ void Draw_ConfigureEmissive(float gain, float threshold, float power);
 void Draw_ConfigureEmissiveOpaque(float gain, float threshold, float power);
 void Draw_ConfigureEmissiveOpaqueGates(bool unlitOnly, bool darkOnly);
 void Draw_Shutdown();
+void Draw_FlushGlass();      // REFLECT1: the windows' reflections, once their view is drawn
 void Draw_Tri(THRASH_Vertex* v0, THRASH_Vertex* v1, THRASH_Vertex* v2);
 void Draw_Quad(THRASH_Vertex* v0, THRASH_Vertex* v1, THRASH_Vertex* v2, THRASH_Vertex* v3);
 void Draw_TriMesh(int count, void* indices, THRASH_Vertex* vertices);
