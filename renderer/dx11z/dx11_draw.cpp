@@ -864,7 +864,7 @@ static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY to
     // HEAD1: what the track (and the cars' other pieces) draw, not the sky, no 2D
     bool lit = !fx && !g_materialDraw && topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && !g_carFxCapture && State_RaceVideoMode() &&
                g_dx.depthComparison != 7 && State_Peek(THRASH_STATE_BLEND_MODE) == 0 && g_dx.boundPS == g_dx.pixelShaderTex && verts[0].w != 1.0f;
-    if (lit) { if (g_dx.depthWrite) Head_SeeLight(&verts[0].color, sizeof(DrawVertex), count); lit = Head_BeginTrack(); }
+    if (lit) { if (g_dx.depthWrite) Head_SeeLight(&verts[0].color, sizeof(DrawVertex), count); lit = Head_BeginTrack(CarFx_IsWheel(Tex_BoundSlot())); }
     if ((lit || fx == CARFX_PAINT || fx == CARFX_MASK) && g_dx.depthWrite && Ground_On() && !g_carFxCapture && State_RaceVideoMode()) Ground_SeeDraw(&verts[0].x, sizeof(DrawVertex), count);
     SubmitVerts(verts, count, topo);
     if (fx) CarFx_End();

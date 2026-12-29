@@ -5,7 +5,7 @@
 // settings.ini [display] headlights = 0 the game's own, 1 on.
 struct ID3D11PixelShader;
 bool Head_Ready();              // lamps are lit in this view: constant buffer b2 holds them (pixel shader)
-bool Head_BeginTrack();         // the track's shaders with the light in them
+bool Head_BeginTrack(bool wheel = false);         // the track's shaders with the light in them
 void Head_EndTrack();
 void Head_BindForCars();        // b2 for car_fx.cpp, all zero with no lamps
 void Head_SeeLight(const unsigned* argb, int stride, int count);     // vertex colours of the track: how dark it is

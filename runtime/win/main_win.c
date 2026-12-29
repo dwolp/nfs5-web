@@ -126,6 +126,7 @@ static int app_layout(void){
                       "; the outlines of trees, fences and skylines: 0 = blocky (as in 2000), 1 = smooth\nsmooth_edges=1\n"
                       "; the cars' shadows: 0 = a dark patch (as in 2000), 1 = their real shape\ncar_shadows=1\n"
                       "; wet roads that mirror the surroundings while it rains: 0 = off (as in 2000), 1 = on\nwet_roads=1\n"
+                      "; sense of speed, rims that spin and the ground rushing by: 0 = off (as in 2000), 1 = normal, 2 = strong\nspeed_blur=1\n"
                       "[game]\n"
                       "; 1 = play the two intro films at the start (Esc skips one)\nintro=0\n"
                       "; 0 = the plain game: no High Stakes tracks, no Hot Pursuit\nextras=1\n", f); fclose(f); } }

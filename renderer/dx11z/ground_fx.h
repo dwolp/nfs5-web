@@ -9,6 +9,7 @@
 struct DrawVertex;
 struct GroundView { float R[3], U[3], F[3], pos[3], proj[4], vp[4]; };
 bool Ground_On();                                   // anything to do in a race
+bool Ground_Blur();                                 // settings.ini [display] speed_blur = 0 off, 1 on, 2 strong: rims that spin, the ground rushing by
 bool Ground_Wet();                                  // the wet shader is needed
 void Ground_NewFrame(const GroundView& v);          // the frame's first view of the track: the cars, their pictures
 void Ground_SetView(const GroundView& v);           // constants b3

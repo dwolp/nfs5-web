@@ -27,6 +27,7 @@
 #include "dx11z/car_fx.h"
 #include "dx11z/headlights.h"
 #include "dx11z/ground_fx.h"
+#include "menu_keys.h"
 #include "dx11z/log.h"
 
 extern "C" uint8_t* g_mem;
@@ -73,6 +74,7 @@ static void PushKey(unsigned dik, bool down) {
     g_kq[g_kq_tail++ & 255] = {dik, down ? 0x80u : 0u, GetTickCount(), ++g_kq_seq};
 }
 
+static bool g_eatChar;               // Enter, Esc or Tab taken by the menus' keyboard control: its WM_CHAR too
 static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
     case WM_CLOSE:
@@ -83,6 +85,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (sc == 0x45 && w == VK_PAUSE) sc = 0xC5;          // DIK_PAUSE
         if (w == VK_NUMLOCK) sc = 0x45;                       // DIK_NUMLOCK
         const bool down = (m == WM_KEYDOWN || m == WM_SYSKEYDOWN);
+        if (down) g_eatChar = false;
+        if (Menu_Key((int)w, down, down && (l & (1 << 30)))) { g_eatChar = down && (w == VK_RETURN || w == VK_ESCAPE || w == VK_TAB); return 0; }
         if (!(down && (l & (1 << 30)))) PushKey(sc & 0xFF, down);   // no auto-repeat (DirectInput has none)
         g_dik[sc & 0xFF] = down ? 0x80 : 0;
         if (m == WM_SYSKEYDOWN && w == VK_F4) InterlockedExchange(&g_quit, 1);
@@ -90,11 +94,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (m == WM_SYSKEYDOWN || m == WM_SYSKEYUP) break;    // DefWindowProc: WM_SYSCHAR etc.
         return 0; }
     case WM_CHAR:
+        if (g_eatChar) { g_eatChar = false; return 0; }
         PushMsg(m, (uint32_t)w, (uint32_t)l);
         return 0;
     case WM_MOUSEMOVE: case WM_LBUTTONDOWN: case WM_LBUTTONUP: case WM_RBUTTONDOWN: case WM_RBUTTONUP:
     case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_LBUTTONDBLCLK: {
         const uint32_t lp = MapMouse(l);
+        Menu_MouseMoved(g_mx, g_my);
         if (m == WM_MOUSEMOVE && g_wq_tail != g_wq_head && g_wq[(g_wq_tail - 1) & 255].m == WM_MOUSEMOVE)
             g_wq[(g_wq_tail - 1) & 255].l = lp;               // coalesce moves
         else PushMsg(m, (uint32_t)w, lp);
@@ -399,6 +405,7 @@ static void ScriptedKeys() {
             UINT vk = MapVirtualKeyA(s_k[i] & 0x7F, MAPVK_VSC_TO_VK_EX);
             if (s_k[i] & 0x80) switch (s_k[i]) { case 0xC8: vk = VK_UP; break; case 0xD0: vk = VK_DOWN; break;
                 case 0xCB: vk = VK_LEFT; break; case 0xCD: vk = VK_RIGHT; break; }
+            if (Menu_Key((int)vk, dn, false)) continue;
             uint32_t lp = 1u | ((s_k[i] & 0x7Fu) << 16) | ((s_k[i] & 0x80u) ? 1u << 24 : 0u) | (dn ? 0u : 0xC0000000u);
             PushMsg(dn ? WM_KEYDOWN : WM_KEYUP, vk, lp);
             const UINT ch = MapVirtualKeyA(vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
@@ -467,6 +474,7 @@ void r_pageflip(void) {
     DX11_Present(g_dx);
     if (!np) guest_wait_end();
     PumpHostWindow();
+    Menu_Tick();
     CarFx_FrameEdge(false);
 }
 
@@ -618,6 +626,20 @@ void r_draw(const char* n, const uint32_t* a) {
 const uint8_t* host_dik_state(void) { return g_dik; }
 uint32_t host_mouse_buttons(void) { return g_mbtn; }
 int host_vk_down(int vk) { return g_win && GetForegroundWindow() == g_win && (GetAsyncKeyState(vk) & 0x8000) ? 1 : 0; }
+// the menus' keyboard control (menu_keys.cpp) moves the game's cursor, and Windows' own with it
+void Host_MenuMouse(uint32_t m, uint32_t w, int x, int y) {
+    g_mx = x; g_my = y;
+    PushMsg(m, w, (uint32_t)(x & 0xFFFF) | ((uint32_t)y << 16));
+    RECT r; unsigned gw = 640, gh = 480; metal_game_size(&gw, &gh);
+    if (m != WM_MOUSEMOVE || GetForegroundWindow() != g_win || !GetClientRect(g_win, &r) || g_dx.width <= 0 || !gw || !gh) return;
+    const double px = (double)DX11_PictureX(g_dx) * r.right / g_dx.width;
+    POINT p = {(LONG)(px + (x + 0.5) * (r.right - 2 * px) / gw), (LONG)((y + 0.5) * r.bottom / gh)};
+    ClientToScreen(g_win, &p); SetCursorPos(p.x, p.y);
+}
+void Host_MenuKey(unsigned dik, int vk, bool down) {
+    PushKey(dik, down); g_dik[dik & 0xFF] = down ? 0x80 : 0;
+    PushMsg(down ? WM_KEYDOWN : WM_KEYUP, (uint32_t)vk, 1u | (dik & 0x7F) << 16 | (down ? 0u : 0xC0000000u));
+}
 // DIMOUSESTATE: relative motion since the last call (game pixels) + buttons
 void host_mouse_state(int32_t* dx, int32_t* dy, uint32_t* buttons) {
     static int lx = -1, ly = -1;

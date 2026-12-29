@@ -14,20 +14,74 @@
 
 extern "C" uint8_t* g_mem;
 extern "C" int pu_shadow_cars(float* o, uint32_t* id, int max, float* sun);     // runtime/pu_paint.c
+extern "C" int pu_player_speed(float* v);       // runtime/pu_paint.c: the player's car's velocity, world, m/s
 extern "C" float pu_rain(void);                                                 // runtime/pu_night.c
 
 namespace {
 const int kCars = 8, kTile = 256;
-struct GroundConstants { float up[4], x[4], z[4], m[3][4], pp[4], pv[4], ps[4], zb[4], n[4], w[3][4], car[kCars][7][4]; };
+struct GroundConstants { float up[4], x[4], z[4], m[3][4], pp[4], pv[4], ps[4], zb[4], n[4], w[3][4], turn[kCars][4], car[kCars][7][4]; };
 const char kSrc[] = R"HLSL(
 cbuffer S : register(b0) { float4 a, b, s, c; };     // the tile's axes in the car's frame; s.w half size; c the middle
 struct O { float4 pos : SV_POSITION; float h : TEXCOORD0; };
 O VS(float3 p : POSITION) { O o; float3 q = p - c.xyz; o.h = dot(s.xyz, q); o.pos = float4(dot(a.xyz, q) / s.w, -dot(b.xyz, q) / s.w, 0.5 - o.h * 0.1, 1.0); return o; }
 float2 PS(O i) : SV_Target { return float2(1.0, i.h); }
 )HLSL";
+// the ground rushing by: every point of the last picture smeared along its way across the screen in a sixtieth of a second, by its depth;
+// only the car's travel counts, not the camera's turns; the cars themselves stay sharp
+const char kBlur[] = R"HLSL(
+cbuffer B : register(b0) { float4 d, proj, vp, ps, zb, e[8], r[24]; };     // d: the camera's way (its own axes; w: cars); e, r: the cars' boxes and frames
+Texture2D tx : register(t0); SamplerState sam : register(s0);
+#ifdef MS
+Texture2DMS<float> dx : register(t1);
+float Z(int2 p) { return dx.Load(p, 0); }
+#else
+Texture2D<float> dx : register(t1);
+float Z(int2 p) { return dx.Load(int3(p, 0)); }
+#endif
+float4 VS(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); }
+float3 At(float2 px) {
+    float w = zb.y / max(zb.x - Z(int2(px)), 1e-7);
+    float2 l = float2((px.x / zb.z - ps.x) / ps.y / ps.z, px.y / zb.w / ps.w), s = (l - vp.xy) / vp.zw;
+    return float3((s.x - proj.z) / proj.x, -(s.y - proj.w) / proj.y, -1.0) * w;
+}
+float2 Px(float3 P) {
+    float2 s = float2(P.x * proj.x, -P.y * proj.y) / -P.z + proj.zw, l = s * vp.zw + vp.xy;
+    return float2((ps.x + l.x * ps.z * ps.y) * zb.z, l.y * ps.w * zb.w);
+}
+bool Car(float3 P, int n) {
+    if (d.w >= 100.0 && P.z > -2.5) return true;          // the driver's view: the car's inside
+    [loop] for (int k = 0; k < n; ++k) {
+        float3 l = float3(dot(r[3 * k].xyz, P) + r[3 * k].w, dot(r[3 * k + 1].xyz, P) + r[3 * k + 1].w, dot(r[3 * k + 2].xyz, P) + r[3 * k + 2].w);
+        // the camera in the car: everything near is the car's, but not the ground
+        if (k == 0 && P.z > -2.5 && abs(r[0].w) < e[0].x + 0.4 && r[2].w > e[0].z - 0.5 && r[2].w < e[0].w + 0.5 && r[1].w < e[0].y + 1.9 && l.y > e[0].y + 0.12) return true;
+        if (abs(l.x) < e[k].x + 0.3 && l.y > e[k].y + 0.05 && l.y < e[k].y + 1.75 && l.z > e[k].z - 0.35 && l.z < e[k].w + 0.35) return true;
+    }
+    return false;
+}
+float4 PS(float4 pos : SV_Position) : SV_Target {
+    float4 c = tx.SampleLevel(sam, pos.xy / zb.zw, 0);
+    float3 P = At(pos.xy);
+    if (P.z < -400.0 || Car(P, (int)d.w % 100)) discard;
+    float3 Q = P + d.xyz;
+    if (Q.z > 0.35 * P.z) Q = P + d.xyz * (0.65 * -P.z / max(Q.z - P.z, 1e-3));      // not through the camera
+    float2 v = Px(Q) - pos.xy;
+    float len = length(v), most = 0.045 * zb.z; if (len > most) { v *= most / len; len = most; }
+    if (len < 1.0) discard;
+    float j = frac(52.9829189 * frac(dot(floor(pos.xy), float2(0.06711056, 0.00583715)))) - 0.5, lod = clamp(log2(len / 14.0), 0.0, 3.0);
+    float4 acc = float4(c.rgb, 1.0);
+    [loop] for (int i = 0; i < 14; ++i) {
+        float2 q = pos.xy + v * ((i + 0.5 + 0.7 * j) / 14.0 - 0.5);
+        if (q.x < ps.x * zb.z || q.x > (ps.x + ps.y) * zb.z || any(q < 0.0) || q.y >= zb.w) continue;
+        if (Car(At(q), min((int)d.w % 100, 4))) continue;
+        acc += float4(tx.SampleLevel(sam, q / zb.zw, lod).rgb, 1.0);
+    }
+    return float4(acc.rgb / acc.w, c.a);
+}
+)HLSL";
+struct BlurConstants { float d[4], proj[4], vp[4], ps[4], zb[4], e[kCars][4], r[kCars][3][4]; };
 struct Shape { uint32_t id; ID3D11Buffer* vb; int n; float dist; long seen; } g_shape[48];
-struct Car { uint32_t id; float pos[3], row[9], w, y0, z0, z1, dist; int shape; } g_car[kCars];
-int g_nCars = 0, g_shadows = -1, g_wetOn = -1;
+struct Car { uint32_t id; float turn[4], pos[3], row[9], w, y0, z0, z1, dist; int shape; } g_car[kCars];
+int g_nCars = 0, g_shadows = -1, g_wetOn = -1, g_blurOn = -1;
 float g_sun[4];
 float g_wet = -1;
 long g_frame = 0;
@@ -41,6 +95,8 @@ ID3D11Texture2D *g_atlas = nullptr, *g_atlasD = nullptr, *g_scene = nullptr, *g_
 ID3D11RenderTargetView* g_atlasRtv = nullptr; ID3D11DepthStencilView* g_atlasDsv = nullptr;
 ID3D11ShaderResourceView *g_atlasSrv = nullptr, *g_sceneSrv = nullptr, *g_depthSrv = nullptr;
 ID3D11RasterizerState* g_rs = nullptr; ID3D11DepthStencilState* g_ds = nullptr; ID3D11BlendState* g_none = nullptr; ID3D11SamplerState* g_sam = nullptr;
+ID3D11VertexShader* g_bvs = nullptr; ID3D11PixelShader* g_bps = nullptr; ID3D11Buffer* g_bcb = nullptr; bool g_blurFailed = false;
+float g_way[3], g_moving = 0; double g_then = 0; float g_thenPos[3];       // the camera's way in a second, how much it goes with the car
 UINT g_sceneW = 0, g_sceneH = 0;
 // the mesh being picked up
 uint32_t g_want = 0; Car g_wantCar; std::vector<float> g_pick;
@@ -50,6 +106,8 @@ float Dot(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a
 uint32_t U32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; }
 bool Shadows() { if (g_shadows < 0) { const char* e = getenv("CAR_SHADOWS"); g_shadows = e && *e ? atoi(e) : ReadDisplayIniInt("car_shadows", 1); } return g_shadows > 0 && !g_failed; }
 bool WetOn() { if (g_wetOn < 0) { const char* e = getenv("WET_ROADS"); g_wetOn = e && *e ? atoi(e) : ReadDisplayIniInt("wet_roads", 1); } return g_wetOn > 0 && !g_failed; }
+
+int BlurOn() { if (g_blurOn < 0) { const char* e = getenv("SPEED_BLUR"); g_blurOn = e && *e ? atoi(e) : ReadDisplayIniInt("speed_blur", 1); } return g_failed ? 0 : g_blurOn; }
 
 void Box(std::vector<float>& v, float x, float y0, float y1, float z0, float z1) {
     static const int f[36] = {0,1,2,2,1,3, 4,6,5,5,6,7, 0,4,1,1,4,5, 2,3,6,6,3,7, 0,2,4,4,2,6, 1,5,3,3,5,7};
@@ -136,6 +194,70 @@ void DrawTiles() {
     c->OMSetBlendState(g_dx.boundBlend, nullptr, 0xFFFFFFFF);
     Rel(vs); Rel(ps); Rel(il); Rel(rs); Rel(ds); Rel(cb0);
 }
+// camera space -> a car's own frame
+void Frame(const GroundView& v, const Car& a, float (*o)[4]) {
+    const float d[3] = {v.pos[0] - a.pos[0], v.pos[1] - a.pos[1], v.pos[2] - a.pos[2]};
+    for (int r = 0; r < 3; ++r) { const float* q = a.row + 3 * r; o[r][0] = Dot(q, v.R); o[r][1] = Dot(q, v.U); o[r][2] = -Dot(q, v.F); o[r][3] = Dot(q, d); }
+}
+void Travel(const GroundView& v) {
+    float vel[3]; const bool have = pu_player_speed(vel) != 0;
+    LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t);
+    const double now = (double)t.QuadPart / f.QuadPart, dt = now - g_then;
+    float d[3]; for (int i = 0; i < 3; ++i) { d[i] = v.pos[i] - g_thenPos[i]; g_thenPos[i] = v.pos[i]; }
+    g_then = now;
+    const float vv = have ? Dot(vel, vel) : 0;
+    // the camera goes with the car (not the replay's fixed ones, not in the pause menu)
+    float to = vv > 25.0f && dt > 0.001 && dt < 0.2 ? Dot(d, vel) / ((float)dt * vv) : 0.0f;
+    to = to > 0.6f ? 1.0f : to < 0.0f ? 0.0f : to / 0.6f;
+    if (Dot(d, d) > 400.0f) { to = 0; g_moving = 0; }
+    g_moving += (to - g_moving) * (float)fmin(1.0, dt * 6.0);
+    for (int i = 0; i < 3; ++i) g_way[i] = have ? vel[i] : 0;
+}
+void DrawBlur() {
+    const float speed = sqrtf(Dot(g_way, g_way));
+    float s = (speed - 14.0f) / 36.0f; s = s < 0 ? 0 : s > 1 ? 1 : s; s = s * s * (3 - 2 * s) * g_moving * (BlurOn() > 1 ? 2.0f : 1.0f) / 70.0f;
+    if (s * speed < 0.05f) return;
+    ID3D11DeviceContext* c = g_dx.context;
+    if (!g_bps) {
+        if (g_blurFailed) return;
+        ID3DBlob *v = nullptr, *p = nullptr, *e = nullptr;
+        const D3D_SHADER_MACRO defs[] = {{g_dx.msaaSamples > 1 ? "MS" : "NO_MS", "1"}, {}};
+        const D3D11_BUFFER_DESC bd = {sizeof(BlurConstants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
+        const bool ok = SUCCEEDED(D3DCompile(kBlur, sizeof kBlur - 1, "blur", defs, nullptr, "VS", "vs_4_0", 0, 0, &v, &e)) &&
+                        SUCCEEDED(D3DCompile(kBlur, sizeof kBlur - 1, "blur", defs, nullptr, "PS", "ps_5_0", 0, 0, &p, &e)) &&
+                        SUCCEEDED(g_dx.device->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &g_bvs)) &&
+                        SUCCEEDED(g_dx.device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &g_bps)) &&
+                        SUCCEEDED(g_dx.device->CreateBuffer(&bd, nullptr, &g_bcb));
+        if (!ok) { fprintf(stderr, "[ground] speed blur off: %s\n", e ? (const char*)e->GetBufferPointer() : "?"); g_blurFailed = true; Rel(g_bps); }
+        Rel(v); Rel(p); Rel(e);
+        if (!ok) return;
+    }
+    const GroundView& v = g_first; BlurConstants k; memset(&k, 0, sizeof k);
+    // the ground comes towards the camera: a point's place against it a moment later
+    k.d[0] = -Dot(g_way, v.R) * s; k.d[1] = -Dot(g_way, v.U) * s; k.d[2] = Dot(g_way, v.F) * s; k.d[3] = (float)g_nCars + (*(int16_t*)(g_mem + 0x00627F3Cu) == 1 ? 100.0f : 0.0f);
+    memcpy(k.proj, v.proj, 16); memcpy(k.vp, v.vp, 16); memcpy(k.ps, g_k.ps, 16); memcpy(k.zb, g_k.zb, 16); k.zb[0] = g_A; k.zb[1] = g_B;
+    for (int i = 0; i < g_nCars; ++i) { memcpy(k.e[i], g_k.car[i][6], 16); Frame(v, g_car[i], k.r[i]); }
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(c->Map(g_bcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+    memcpy(m.pData, &k, sizeof k); c->Unmap(g_bcb, 0);
+    ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11InputLayout* il = nullptr; ID3D11RasterizerState* rs = nullptr;
+    ID3D11DepthStencilState* ds = nullptr; UINT ref = 0; D3D11_PRIMITIVE_TOPOLOGY topo; ID3D11Buffer* cb = nullptr; ID3D11ShaderResourceView* t[2] = {}; ID3D11SamplerState* sm = nullptr;
+    ID3D11BlendState* bs = nullptr; FLOAT bf[4]; UINT mask = 0;
+    D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT nvp = ARRAYSIZE(vps);
+    c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->IAGetInputLayout(&il); c->IAGetPrimitiveTopology(&topo); c->OMGetBlendState(&bs, bf, &mask);
+    c->RSGetState(&rs); c->OMGetDepthStencilState(&ds, &ref); c->RSGetViewports(&nvp, vps); c->PSGetConstantBuffers(0, 1, &cb); c->PSGetShaderResources(0, 2, t); c->PSGetSamplers(0, 1, &sm);
+    ID3D11ShaderResourceView* in[2] = {g_sceneSrv, g_depthSrv};
+    c->OMSetRenderTargets(1, &g_dx.rtv, nullptr); c->OMSetBlendState(g_none, nullptr, 0xFFFFFFFF); c->OMSetDepthStencilState(nullptr, 0); c->RSSetState(g_rs);
+    const D3D11_VIEWPORT vp = {(float)DX11_PictureX(g_dx), 0, (float)DX11_PictureW(g_dx), (float)g_dx.height, 0, 1}; c->RSSetViewports(1, &vp);
+    c->IASetInputLayout(nullptr); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(g_bvs, nullptr, 0); c->PSSetShader(g_bps, nullptr, 0); c->PSSetConstantBuffers(0, 1, &g_bcb); c->PSSetShaderResources(0, 2, in); c->PSSetSamplers(0, 1, &g_sam);
+    c->Draw(3, 0);
+    ID3D11ShaderResourceView* no[2] = {}; c->PSSetShaderResources(0, 2, no);
+    Bloom_BindTargets(g_dx);
+    c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->IASetInputLayout(il); c->IASetPrimitiveTopology(topo); c->RSSetState(rs); c->OMSetDepthStencilState(ds, ref);
+    c->RSSetViewports(nvp, vps); c->PSSetConstantBuffers(0, 1, &cb); c->PSSetShaderResources(0, 2, t); c->PSSetSamplers(0, 1, &sm); c->OMSetBlendState(bs, bf, mask);
+    Rel(vs); Rel(ps); Rel(il); Rel(rs); Rel(ds); Rel(cb); Rel(t[0]); Rel(t[1]); Rel(sm); Rel(bs);
+}
 bool OnScreen(const GroundView& v, const Car& a) {
     for (int i = 0; i < 8; ++i) {
         const float l[3] = {i & 1 ? 1.1f : -1.1f, i & 2 ? a.y0 + 1.6f : a.y0, i & 4 ? a.z1 : a.z0};
@@ -150,7 +272,8 @@ bool OnScreen(const GroundView& v, const Car& a) {
 }
 }  // namespace
 
-bool Ground_On() { return Shadows() || WetOn(); }
+bool Ground_On() { return Shadows() || WetOn() || BlurOn(); }
+bool Ground_Blur() { return BlurOn() > 0; }
 bool Ground_Wet() { return g_wet > 0.01f; }
 extern "C" int r_car_shadow_ours(uint32_t id) {
     if (!Shadows()) return 0;
@@ -169,11 +292,12 @@ void Ground_NewFrame(const GroundView& v) {
         g_wet = g_wet < 0 ? to : g_wet + (to > g_wet ? 0.004f : 0.0006f) * (to - g_wet);      // it dries slowly
         if (g_wet < 0.01f && to <= 0) g_wet = 0;
     }
-    if (!Shadows()) return;
-    static float o[64][16]; static uint32_t id[64];
+    if (BlurOn()) Travel(v);
+    if (!Shadows() && !BlurOn()) return;
+    static float o[64][20]; static uint32_t id[64];
     const int n = pu_shadow_cars(&o[0][0], id, 64, g_sun);
     for (int i = 0; i < n; ++i) {               // the nearest, in order
-        Car a; a.id = id[i];
+        Car a; a.id = id[i]; memcpy(a.turn, o[i] + 16, 16);
         memcpy(a.pos, o[i], 12); memcpy(a.row, o[i] + 3, 36); a.w = 0.82f; a.y0 = o[i][12]; a.z0 = o[i][13]; a.z1 = o[i][14];
         const float d[3] = {a.pos[0] - v.pos[0], a.pos[1] - v.pos[1], a.pos[2] - v.pos[2]};
         a.dist = sqrtf(Dot(d, d));
@@ -186,7 +310,7 @@ void Ground_NewFrame(const GroundView& v) {
         Car& a = g_car[i];
         a.shape = ShapeOf(a.id);
         // seen whole, for the first time or much nearer than then
-        if (!g_want && a.dist < 45.0f && (a.shape < 0 || a.dist < g_shape[a.shape].dist * 0.5f) && OnScreen(v, a)) { g_want = a.id; g_wantCar = a; g_pick.clear(); }
+        if (Shadows() && !g_want && a.dist < 45.0f && (a.shape < 0 || a.dist < g_shape[a.shape].dist * 0.5f) && OnScreen(v, a)) { g_want = a.id; g_wantCar = a; g_pick.clear(); }
         float s[3] = {Dot(g_sun, a.row), Dot(g_sun, a.row + 3), Dot(g_sun, a.row + 6)};
         const float len = sqrtf(Dot(s, s)); for (float& x : s) x /= len > 1e-6f ? len : 1.0f;
         if (s[1] < 0.42f) { const float h = sqrtf(s[0] * s[0] + s[2] * s[2]), k = h > 1e-4f ? 0.9075f / h : 0; s[0] *= k; s[2] *= k; s[1] = 0.42f; }      // no endless shadows
@@ -194,12 +318,13 @@ void Ground_NewFrame(const GroundView& v) {
         float l = sqrtf(Dot(b, b)); if (l < 1e-3f) { b[0] = 1 - s[0] * s[0]; b[1] = -s[0] * s[1]; b[2] = -s[0] * s[2]; l = sqrtf(Dot(b, b)); }
         for (float& x : b) x /= l;
         float (*k)[4] = g_k.car[i];
+        if (BlurOn()) memcpy(g_k.turn[i], a.turn, 16);
         k[3][0] = b[1] * s[2] - b[2] * s[1]; k[3][1] = b[2] * s[0] - b[0] * s[2]; k[3][2] = b[0] * s[1] - b[1] * s[0]; k[3][3] = (float)(i % 4);
         memcpy(k[4], b, 12); k[4][3] = (float)(i / 4);
         memcpy(k[5], s, 12); k[5][3] = 3.0f;
         k[6][0] = a.w; k[6][1] = a.y0; k[6][2] = a.z0; k[6][3] = a.z1;
     }
-    if (g_nCars && g_sun[3] > 0.01f) DrawTiles();
+    if (Shadows() && g_nCars && g_sun[3] > 0.01f) DrawTiles();
 }
 void Ground_SetView(const GroundView& v) {
     if (!g_ready) return;
@@ -208,10 +333,7 @@ void Ground_SetView(const GroundView& v) {
     k.x[0] = v.R[0]; k.x[1] = v.U[0]; k.x[2] = -v.F[0]; k.x[3] = v.pos[0];
     k.z[0] = v.R[2]; k.z[1] = v.U[2]; k.z[2] = -v.F[2]; k.z[3] = v.pos[2];
     memcpy(k.w[0], v.R, 12); memcpy(k.w[1], v.U, 12); memcpy(k.w[2], v.F, 12);
-    for (int i = 0; i < g_nCars; ++i) for (int r = 0; r < 3; ++r) {
-        const float* q = g_car[i].row + 3 * r; const float d[3] = {v.pos[0] - g_car[i].pos[0], v.pos[1] - g_car[i].pos[1], v.pos[2] - g_car[i].pos[2]};
-        float* o = k.car[i][r]; o[0] = Dot(q, v.R); o[1] = Dot(q, v.U); o[2] = -Dot(q, v.F); o[3] = Dot(q, d);
-    }
+    for (int i = 0; i < g_nCars; ++i) Frame(v, g_car[i], k.car[i]);
     const bool same = g_haveScene && Dot(v.F, g_kept.F) > 0.7f;       // the mirror looks the other way
     if (same) {
         const float* ax[3] = {g_kept.R, g_kept.U, g_kept.F}; const float d[3] = {v.pos[0] - g_kept.pos[0], v.pos[1] - g_kept.pos[1], v.pos[2] - g_kept.pos[2]};
@@ -221,7 +343,7 @@ void Ground_SetView(const GroundView& v) {
     }
     k.ps[0] = (float)DX11_PictureX(g_dx) / g_dx.width; k.ps[1] = (float)DX11_PictureW(g_dx) / g_dx.width; k.ps[2] = 1.0f / g_dx.logicalW; k.ps[3] = 1.0f / g_dx.logicalH;
     k.zb[0] = g_A; k.zb[1] = g_B; k.zb[2] = (float)g_dx.width; k.zb[3] = (float)g_dx.height;
-    k.n[0] = (float)g_nCars; k.n[1] = same ? 1.0f : 0.0f; k.n[2] = CarFx_Cube() ? 1.0f : 0.0f; k.n[3] = g_sun[3];
+    k.n[0] = Shadows() ? (float)g_nCars : 0.0f; k.n[1] = same ? 1.0f : 0.0f; k.n[2] = CarFx_Cube() ? 1.0f : 0.0f; k.n[3] = g_sun[3];
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(g_dx.context->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
     memcpy(m.pData, &k, sizeof k); g_dx.context->Unmap(g_cb, 0);
@@ -232,7 +354,7 @@ void Ground_Bind() {
 }
 void Ground_SeeDraw(const float* v, int stride, int count) {
     auto V = [&](int i) { return (const float*)((const char*)v + (size_t)i * stride); };
-    if (Ground_Wet() && !g_abKnown && g_dx.depthBias == 0.0f && count > 60) {     // depth = A - B q, from two corners
+    if ((Ground_Wet() || BlurOn()) && !g_abKnown && g_dx.depthBias == 0.0f && count > 60) {     // depth = A - B q, from two corners
         int a = 0, b = 0;
         for (int i = 1; i < count; ++i) { if (V(i)[3] < V(a)[3]) a = i; if (V(i)[3] > V(b)[3]) b = i; }
         const float dq = V(b)[3] - V(a)[3];
@@ -279,7 +401,7 @@ void Ground_SceneDone() {
         g_want = 0;
     }
     g_haveScene = false;
-    if (!Ground_Wet() || !g_dx.rtv || !g_dx.depthBuffer) return;
+    if ((!Ground_Wet() && !BlurOn()) || !g_dx.rtv || !g_dx.depthBuffer) return;
     ID3D11DeviceContext* c = g_dx.context;
     if (!g_scene || g_sceneW != (UINT)g_dx.width || g_sceneH != (UINT)g_dx.height) {
         Rel(g_scene); Rel(g_sceneSrv); Rel(g_depth); Rel(g_depthSrv);
@@ -292,7 +414,7 @@ void Ground_SceneDone() {
         s.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS; s.ViewDimension = z.SampleDesc.Count > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D; s.Texture2D.MipLevels = 1;
         if (FAILED(g_dx.device->CreateTexture2D(&t, nullptr, &g_scene)) || FAILED(g_dx.device->CreateShaderResourceView(g_scene, nullptr, &g_sceneSrv)) ||
             FAILED(g_dx.device->CreateTexture2D(&z, nullptr, &g_depth)) || FAILED(g_dx.device->CreateShaderResourceView(g_depth, &s, &g_depthSrv))) {
-            fprintf(stderr, "[ground] no room for the last picture, wet roads off\n"); g_wetOn = 0; g_wet = 0; Rel(g_scene); return; }
+            fprintf(stderr, "[ground] no room for the last picture, wet roads and speed blur off\n"); g_wetOn = g_blurOn = 0; g_wet = 0; Rel(g_scene); return; }
     }
     ID3D11ShaderResourceView* no[2] = {}; c->PSSetShaderResources(1, 2, no);
     ID3D11Resource* from = nullptr; g_dx.rtv->GetResource(&from);
@@ -302,6 +424,7 @@ void Ground_SceneDone() {
     c->GenerateMips(g_sceneSrv);
     c->CopyResource(g_depth, g_dx.depthBuffer);
     g_kept = g_first; g_haveScene = true;
+    if (BlurOn() && g_abKnown) DrawBlur();
 }
 void Ground_FrameEdge() {
     g_sceneDone = false;
@@ -313,6 +436,6 @@ void Ground_FrameEdge() {
 void Ground_Shutdown() {
     for (Shape& s : g_shape) { Rel(s.vb); s = {}; }
     Rel(g_cb); Rel(g_scb); Rel(g_box); Rel(g_vs); Rel(g_ps); Rel(g_il); Rel(g_atlasRtv); Rel(g_atlasSrv); Rel(g_atlas); Rel(g_atlasDsv); Rel(g_atlasD);
-    Rel(g_sceneSrv); Rel(g_scene); Rel(g_depthSrv); Rel(g_depth); Rel(g_rs); Rel(g_ds); Rel(g_none); Rel(g_sam);
+    Rel(g_bvs); Rel(g_bps); Rel(g_bcb); Rel(g_sceneSrv); Rel(g_scene); Rel(g_depthSrv); Rel(g_depth); Rel(g_rs); Rel(g_ds); Rel(g_none); Rel(g_sam);
     g_ready = false; g_haveScene = false;
 }

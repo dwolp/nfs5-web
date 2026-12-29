@@ -434,8 +434,8 @@ void pu_dusk_lamps(float dark){
     const uint32_t tick = MR32(0x00606AC4u);
     if (!head_on() || !head_car() || tick < last){ done = 0; last = tick; return; }
     last = tick;
-    if (done || tick < 64u || dark < 0.2f || MR32(0x00628A28u)) return;
-    done = 1;
+    if (done || tick < 8u || dark < 0.2f || MR32(0x00628A28u)) return;
+    done = tick >= 64u;                 /* on from the first picture; the cars' own set-up may still clear them for a moment */
     int n = (int)MR32(CARS_N_CARS); if (n > CARS_MAX) n = CARS_MAX;
     for (int i = 0; i < n; i++){ const uint32_t car = MR32(CARS_L_CARS + 4u * (uint32_t)i); if (head_ptr(car)) MR8(car + 0xD87u) |= 3u; }
 }
@@ -454,7 +454,7 @@ int pu_head_frame(float *o){
      * tracks 0). The sky's ambient tells no night from a shaded day track (night Landstrasse 0.09..0.68, day Normandie 0.18..0.43). */
     float dark = MR32(0x00628A28u) ? 1.0f : 0.0f;
     { extern float lm_night(void); const float lm = lm_night(); if (lm > dark) dark = lm; }   /* LM1 endurance: the night of the hour */
-    if (r_scene_dark){ const float d = r_scene_dark(); if (d > dark) dark = d; }
+    if (r_scene_dark){ const float d = sqrtf(r_scene_dark()); if (d > dark) dark = d; }      /* dusk: weaker, but there */
     static int lg = -1; if (lg < 0){ const char *e = getenv("HEADLOG"); lg = e && *e == '1'; }
     if (lg){ static int k; if (++k % 600 == 0) fprintf(stderr, "[head] night %d axle %.1f %.1f %.1f right %.2f %.2f %.2f\n",
                                                      (int)dark, o[0], o[1], o[2], o[6], o[7], o[8]); }
@@ -515,8 +515,8 @@ int pu_head_cars(float *out, int max){
     return k;
 }
 
-/* GROUND1 (renderer/dx11z/ground_fx.cpp): every car on the road for its shadow. 16 floats each: its place as drawn (3), its rows right, up,
- * forward (9), the ground under its wheels, its rear and front end in its own frame, 0; id = the car. sun: the direction to the sun
+/* GROUND1 (renderer/dx11z/ground_fx.cpp): every car on the road for its shadow. 20 floats each: its place as drawn (3), its rows right, up,
+ * forward (9), the ground under its wheels, its rear and front end in its own frame, 0, its wheels' turns (4); id = the car. sun: the direction to the sun
  * in the world, its share in the light (0 at night, little in the rain). Count. */
 float pu_rain(void);
 int pu_shadow_cars(float *o, uint32_t *id, int max, float *sun){
@@ -532,15 +532,23 @@ int pu_shadow_cars(float *o, uint32_t *id, int max, float *sun){
     for (int i = 0; i < n && k < max; i++){
         const uint32_t car = MR32(CARS_L_CARS + 4u * (uint32_t)i);
         if (!head_ptr(car) || !MR8(car + 0x7Fu) || !head_ptr(MR32(car + 0x74Cu))) continue;
-        float *p = o + 16 * k, fr[3], re[3];
+        float *p = o + 20 * k, fr[3], re[3];
         memcpy(p, g_mem + car + 0x330, 12); memcpy(p + 3, g_mem + car + 0x364, 36);
         axle_local(car, fr, re);
         p[12] = 0.5f * (fr[1] + re[1]); p[13] = re[2] - 0.85f; p[14] = fr[2] + 0.85f; p[15] = 0.0f;
+        for (int w = 0; w < 4; w++) p[16 + w] = wheel_spin_of(car, i, w);
         int bad = !(p[14] - p[13] > 2.0f && p[14] - p[13] < 9.0f);
         for (int a = 0; a < 16; a++) if (!(p[a] == p[a]) || fabsf(p[a]) > 1e6f) bad = 1;
         if (!bad) id[k++] = car;
     }
     return k;
+}
+int pu_player_speed(float *v){
+    const uint32_t car = head_car();
+    if (!car) return 0;
+    memcpy(v, g_mem + car + 0x33C, 12);
+    for (int k = 0; k < 3; k++) if (!(fabsf(v[k]) < 200.0f)) return 0;
+    return 1;
 }
 #ifndef __wasm__
 /* 0043B820: the game's own patch under a car (ecx = its picture, +F4 the car) */

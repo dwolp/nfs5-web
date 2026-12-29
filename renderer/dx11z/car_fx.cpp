@@ -7,6 +7,7 @@
 #include <cstring>
 #include "car_fx.h"
 #include "bloom.h"
+#include "ground_fx.h"
 #include "headlights.h"
 #include "car_paint.h"
 #include "car_shading.h"
@@ -262,7 +263,7 @@ ID3D11RenderTargetView* g_face[6] = {};
 ID3D11DepthStencilView* g_dsv = nullptr;
 ID3D11RenderTargetView* g_keepRtv = nullptr;
 ID3D11DepthStencilView* g_keepDsv = nullptr;
-struct Map { ID3D11Texture2D* t; ID3D11ShaderResourceView* srv; int w, h, kind; } g_map[kSlots];
+struct Map { ID3D11Texture2D* t; ID3D11ShaderResourceView* srv; int w, h, kind; bool wheel; } g_map[kSlots];
 
 float F32(uint32_t a) { float f; memcpy(&f, g_mem + a, 4); return f; }
 uint32_t U32(uint32_t a) { uint32_t v; memcpy(&v, g_mem + a, 4); return v; }
@@ -424,6 +425,7 @@ extern "C" void r_capture_mips(int face) {
 ID3D11ShaderResourceView* CarFx_Cube() { return g_ready && g_faces >= 6 ? g_cubeSrv : nullptr; }
 bool CarFx_On() { return r_reflections() > 0; }
 bool CarFx_Drawing() { return g_level != 0 && !g_carFxCapture && CarFx_On() && (State_RaceVideoMode() || Menu()); }
+bool CarFx_IsWheel(int slot) { return slot >= 0 && slot < kSlots && g_map[slot].wheel; }
 int  CarFx_Kind(int slot) { return slot >= 0 && slot < kSlots ? g_map[slot].kind : 0; }
 bool CarFx_TakeArmed() { const bool a = g_armed; g_armed = false; return a; }
 
@@ -487,12 +489,12 @@ void CarFx_Shutdown() {
 void CarPaint_OnFree(int s) { if (s >= 0 && s < kSlots) { Rel(g_map[s].srv); Rel(g_map[s].t); g_map[s] = {}; } }
 void CarPaint_OnResetAll() { for (int i = 0; i < kSlots; ++i) CarPaint_OnFree(i); }
 void CarPaint_OnUpload(int slot, const void* data, int w, int h, int fmt, const char*) {
-    if (slot < 0 || slot >= kSlots || !data || !CarFx_On()) return;
+    if (slot < 0 || slot >= kSlots || !data || (!CarFx_On() && !Ground_On())) return;
     Map& m = g_map[slot];
     uint8_t* rg = w > 0 && h > 0 ? (uint8_t*)malloc((size_t)w * h * 2) : nullptr;
     const int kind = rg ? paint_map((uint32_t)((const uint8_t*)data - g_mem), w, h, fmt, rg) : 0;
-    m.kind = 0;
-    if (kind == 1 || kind == 2) {
+    m.kind = 0; m.wheel = kind == 4;
+    if (CarFx_On() && (kind == 1 || kind == 2)) {
         if (!m.t || m.w != w || m.h != h) {
             CarPaint_OnFree(slot);
             D3D11_TEXTURE2D_DESC t = {};

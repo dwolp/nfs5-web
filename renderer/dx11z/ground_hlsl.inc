@@ -7,6 +7,7 @@ cbuffer Ground : register(b3) {
     float4 gZB;                 // depth = A - B q; the target's size
     float4 gN;                  // cars, last picture there, cube there, the sun's share
     float4 gW[3];               // camera axes in the world
+    float4 gT[8];               // a car's wheels' turns: front left, right, rear left, right
     float4 gC[56];              // a car: 3 rows camera -> its own frame; 3 sun axes (w: tile u, v, half size); half width, ground, rear, front
 };
 #ifdef MS
@@ -18,6 +19,19 @@ Texture2D gSceneTx : register(t1);
 TextureCube gCubeTx : register(t3);
 Texture2D<float2> gShadeTx : register(t4);
 SamplerState gSam : register(s1);
+#ifdef WHEEL
+float wheelTurn(float3 P) {
+    float turn = 0.0;
+    [loop] for (int k = 0; k < 8; ++k) {
+        float4 r0 = gC[7 * k], r1 = gC[7 * k + 1], r2 = gC[7 * k + 2], e = gC[7 * k + 6];
+        float3 l = float3(dot(r0.xyz, P) + r0.w, dot(r1.xyz, P) + r1.w, dot(r2.xyz, P) + r2.w);
+        if (e.w <= e.z || abs(l.x) > 1.4 || abs(l.x) < 0.5 || abs(l.y) > 1.4 || l.z < e.z || l.z > e.w) continue;
+        turn = gT[k][(l.z > 0.5 * (e.z + e.w) ? 0 : 2) + (l.x < 0.0 ? 0 : 1)];
+        break;
+    }
+    return turn;
+}
+#endif
 // what is left of the light beside and under the cars
 float carShade(float3 P, float sunlit) {
     float ao = 1.0, sun = 1.0;

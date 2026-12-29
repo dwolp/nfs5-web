@@ -9,6 +9,7 @@
 #include "headlights.h"
 #include "bloom.h"
 #include "ground_fx.h"
+#include "car_fx.h"
 #include "dx11_device.h"
 #include "dx11_shaders.h"
 #include "log.h"
@@ -41,9 +42,25 @@ PS_OUTPUT PSHead(PS_HEAD h) {
     float4 t, r = TrackColor(h.i, t);
     float q = h.i.uvq.z;
     float3 P = h.ray / max(q, 1e-6), N = cross(ddx(P), ddy(P));
+#ifdef WHEEL
+    {   // the rim turned round its middle by what it turns in a moment
+        float2 uv = h.i.uvq.xy / q, dx = ddx(uv), dy = ddy(uv), d = uv - 0.25;
+        float turn = min(wheelTurn(P) * 1.75, 2.6);
+        [branch] if (turn > 0.02 && all(uv >= 0.0) && all(uv <= 0.5) && dot(d, d) < 0.0625) {
+            float4 acc = 0.0;
+            [loop] for (int k = 0; k < 14; ++k) {
+                float sn, cs; sincos(turn * (k / 13.0 - 0.5), sn, cs);
+                acc += txDiffuse.SampleGrad(samLinear, clamp(0.25 + float2(d.x * cs - d.y * sn, d.x * sn + d.y * cs), 0.002, 0.498), dx, dy);
+            }
+            t.rgb = acc.rgb / 14.0; r.rgb = t.rgb * h.i.color.rgb;
+        }
+    }
+#endif
     if (q != 1.0 && dot(N, N) > 1e-12 && -P.z < 250.0) {
         N = normalize(N); if (dot(N, P) > 0.0) N = -N;
+#ifndef WHEEL               // the wheels stand in their own car's shadow patch: a hard edge across them
         r.rgb *= carShade(P, smoothstep(0.15, 0.6, dot(h.i.color.rgb, float3(0.299, 0.587, 0.114))));
+#endif
         r.rgb += t.rgb * headlight(P, N);
 #ifdef WET
         r.rgb = wetRoad(saturate(r.rgb), t.rgb, P, N, h.i.pos.xy);
@@ -62,13 +79,13 @@ float g_tune[20] = {2.1f, 0.103f, 38.0f, 0.71f,  -0.006f, 0.34f, 0.022f, 0.4f,  
 int g_level = -1;
 bool g_failed = false, g_ok = false, g_keyed = false, g_frameNew = true;
 ID3D11VertexShader* g_vs = nullptr;
-ID3D11PixelShader *g_ps = nullptr, *g_psWet = nullptr;
+ID3D11PixelShader *g_ps = nullptr, *g_psWet = nullptr, *g_psWheel = nullptr;
 ID3D11Buffer* g_cb = nullptr;
 HeadConstants g_k;
 float g_lampFrame[16]; int g_lampOn = 0;
 struct Key { uint8_t view[0x30], vp[0x18]; float proj[4]; } g_key;
 double g_lightSum = 0, g_lightN = 0;
-float g_dark = 0;
+float g_dark = 0; bool g_groundNew = false;
 
 template <class T> void Rel(T*& p) { if (p) { p->Release(); p = nullptr; } }
 float F32(uint32_t a) { float f; memcpy(&f, g_mem + a, 4); return f; }
@@ -85,17 +102,18 @@ bool Setup() {
     if (g_cb) return true;
     if (g_failed || !g_dx.device) return false;
     const std::string src = std::string(g_shaderSource) + kHead + kGround + kTrack;
-    ID3DBlob *v = nullptr, *p = nullptr, *w = nullptr;
+    ID3DBlob *v = nullptr, *p = nullptr, *w = nullptr, *wh = nullptr;
     const bool ms = g_dx.msaaSamples > 1;
-    const D3D_SHADER_MACRO dry[] = {{ms ? "MS" : "NO_MS", "1"}, {}}, wet[] = {{ms ? "MS" : "NO_MS", "1"}, {"WET", "1"}, {}};
-    bool ok = Compile(src, "VSHead", "vs_4_0", &v) && Compile(src, "PSHead", "ps_5_0", &p, dry) && Compile(src, "PSHead", "ps_5_0", &w, wet);
+    const D3D_SHADER_MACRO dry[] = {{ms ? "MS" : "NO_MS", "1"}, {}}, wet[] = {{ms ? "MS" : "NO_MS", "1"}, {"WET", "1"}, {}}, wheel[] = {{"WHEEL", "1"}, {}};
+    bool ok = Compile(src, "VSHead", "vs_4_0", &v) && Compile(src, "PSHead", "ps_5_0", &p, dry) && Compile(src, "PSHead", "ps_5_0", &w, wet) && Compile(src, "PSHead", "ps_5_0", &wh, wheel);
     ok = ok && SUCCEEDED(g_dx.device->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &g_vs)) &&
          SUCCEEDED(g_dx.device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &g_ps)) &&
-         SUCCEEDED(g_dx.device->CreatePixelShader(w->GetBufferPointer(), w->GetBufferSize(), nullptr, &g_psWet));
-    Rel(v); Rel(p); Rel(w);
+         SUCCEEDED(g_dx.device->CreatePixelShader(w->GetBufferPointer(), w->GetBufferSize(), nullptr, &g_psWet)) &&
+         SUCCEEDED(g_dx.device->CreatePixelShader(wh->GetBufferPointer(), wh->GetBufferSize(), nullptr, &g_psWheel));
+    Rel(v); Rel(p); Rel(w); Rel(wh);
     D3D11_BUFFER_DESC bd = {sizeof(HeadConstants), D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
     ok = ok && SUCCEEDED(g_dx.device->CreateBuffer(&bd, nullptr, &g_cb));
-    if (!ok) { g_failed = true; Rel(g_vs); Rel(g_ps); Rel(g_psWet); Rel(g_cb); Log("HEAD1: could not be set up, off"); return false; }
+    if (!ok) { g_failed = true; Rel(g_vs); Rel(g_ps); Rel(g_psWet); Rel(g_psWheel); Rel(g_cb); Log("HEAD1: could not be set up, off"); return false; }
     if (const char* e = getenv("HEADTUNE")) {              // index=value,... (for trying out)
         int i; float x; while (sscanf(e, "%d=%f", &i, &x) == 2) { if (i >= 0 && i < 20) g_tune[i] = x; e = strchr(e, ','); if (!e) break; ++e; }
     }
@@ -188,13 +206,14 @@ bool Head_Ready() {
     static const bool log = getenv("HEADLOG") != nullptr; static int nl = 0;
     if (log && ++nl % 100 == 0) fprintf(stderr, "[head] view ok %d: axle %.2f %.2f %.2f lamps %.0f %.0f night %.2f fwd %.2f %.2f %.2f boxes %.0f others %.0f\n", g_ok, k.p[0], k.p[1], k.p[2], k.p[3], k.f[3], k.u[3], k.f[0], k.f[1], k.f[2], k.n[0], k.n[1]);
     if (g_ok) Upload();
-    if (g_ok && Ground_On()) { memcpy(gv.vp, k.vp, 16); if (first) Ground_NewFrame(gv); Ground_SetView(gv); }
+    if (first) g_groundNew = true;
+    if (g_ok && Ground_On()) { memcpy(gv.vp, k.vp, 16); if (g_groundNew && !g_carFxCapture) { g_groundNew = false; Ground_NewFrame(gv); } Ground_SetView(gv); }
     return g_ok;
 }
-bool Head_BeginTrack() {
+bool Head_BeginTrack(bool wheel) {
     if (!Head_Ready()) return false;
     ID3D11DeviceContext* c = g_dx.context;
-    c->VSSetShader(g_vs, nullptr, 0); c->PSSetShader(Ground_Wet() ? g_psWet : g_ps, nullptr, 0);
+    c->VSSetShader(g_vs, nullptr, 0); c->PSSetShader(wheel && Ground_On() ? g_psWheel : Ground_Wet() ? g_psWet : g_ps, nullptr, 0);
     if (Ground_On()) Ground_Bind();
     c->VSSetConstantBuffers(2, 1, &g_cb); c->PSSetConstantBuffers(2, 1, &g_cb);
     return true;
@@ -207,4 +226,4 @@ void Head_BindForCars() {
     ID3D11Buffer* b = Head_Ready() ? g_cb : nullptr;       // none bound reads as zero: no lamps
     g_dx.context->PSSetConstantBuffers(2, 1, &b);
 }
-void Head_Shutdown() { Rel(g_vs); Rel(g_ps); Rel(g_psWet); Rel(g_cb); g_keyed = false; g_frameNew = true; }
+void Head_Shutdown() { Rel(g_vs); Rel(g_ps); Rel(g_psWet); Rel(g_psWheel); Rel(g_cb); g_keyed = false; g_frameNew = true; }

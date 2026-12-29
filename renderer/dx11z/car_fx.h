@@ -16,6 +16,7 @@ bool CarFx_Begin(int kind, const CarConstants& k, int paintSlot);   // shaders, 
 void CarFx_End();
 bool CarFx_TakeArmed();                     // the game's own reflection layer comes next
 struct ID3D11ShaderResourceView;
+bool CarFx_IsWheel(int slot);               // a car page with its rims (upper left quarter)
 ID3D11ShaderResourceView* CarFx_Cube();    // the surroundings, null until a whole cube is there
 void CarFx_FrameEdge(bool begin);           // round the page flip
 void CarFx_Shutdown();
