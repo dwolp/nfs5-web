@@ -1,4 +1,4 @@
-cd "${NFS5_HOME:?the work folder, see docs/NATIVE.md}"; cp src/out/nfs5_native.exe test/laps.exe
+cd "${NFS5_HOME:?the work folder, see README.md}"; cp src/out/nfs5_native.exe test/laps.exe
 r(){ sed "s#src/out/nfs5_native.exe#test/laps.exe#" src/native/test/run.sh > test/run_l_$1.sh; mkdir -p test/l_$1/save; cp -r save/. test/l_$1/save/; cp src/native/test/ini/race.ini test/l_$1/
 bash test/run_l_$1.sh l_$1 NFS5_ADDON=$NFS5_HOME/test-tracks NETTEST=quickrace NETTEST_AI=1 NETTEST_OPP=3 "NETTEST_PICK=zMergedList.Car=gt1;OpponentCar.Car=similar;Track1.Track=$2" NETTEST_LAPS=1 TIMESCALE=4 LAPLOG=1 ALARM=88 NFS5_ARGS="nointromovies=1" >/dev/null 2>&1
 echo "$1 $(grep -o 'lap 1: [0-9]*' test/l_$1/log.txt | grep -o '[0-9]*$' | sort -n | tr '\n' ' ') $(grep -c FAULT test/l_$1/log.txt)"; rm test/run_l_$1.sh; }; export -f r
