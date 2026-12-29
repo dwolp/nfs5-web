@@ -156,6 +156,7 @@ void Head_FrameEdge() {
         g_dark = 0.85f * (x < 0 ? 0 : x > 1 ? 1 : x * x * (3 - 2 * x));
         if (log && ++k % 300 == 0) fprintf(stderr, "[head] the track's light %.3f mean %.3f: dark %.2f\n", now, mean, g_dark);
     }
+    if (Ground_Overcast() && g_dark < 0.3f) g_dark = 0.3f;      // rain: the lamps on
     pu_dusk_lamps(g_dark);
     g_lightSum = g_lightN = 0;
     g_frameNew = true; g_keyed = false;

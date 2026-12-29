@@ -15,6 +15,8 @@ void Ground_NewFrame(const GroundView& v);          // the frame's first view of
 void Ground_SetView(const GroundView& v);           // constants b3
 void Ground_Bind();
 void Ground_SeeDraw(const float* xyzw, int stride, int count);      // a car's mesh, the depth's scale
+void Ground_SeeTrack(const float* xyzw, int stride, int count);     // the track's solid parts: is there a roof over the road
+bool Ground_Overcast();                             // the menus' rain on a track made for the sun: grey sky, no sun
 void Ground_SceneDone();                            // before the gauges: keep the picture
 void Ground_FrameEdge();
 void Ground_Shutdown();

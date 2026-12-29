@@ -25,6 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include "cpu.h"
 
 uint32_t gheap_alloc(int heap, uint32_t n, int zero);
@@ -50,7 +51,13 @@ enum { K_DAY, K_NIGHT, K_FIXED, K_CLOCK, K_NONE };   /* the kinds of track: see 
 #define ID_HELP    30125u
 #define ID_SHORT   30126u             /* "time": the small box of the lobby */
 #define ID_CLOCK2  30127u             /* "24 h", for the small box */
-static const char *const k_text[7] = { "day", "night", "day-night", "time of day", "Specify the time of day.", "time", "24 h" };
+/* WEATHER1 (native): "weather" on the location pages (tools/weather_layouts.py), one row for every race of the menus: the track's own,
+ * dry, rain, or rain in every other race.  The career, the factory driver and the online game have the tracks' own */
+#define ID_WEATHER 30128u             /* normal, dry, rain, random; then the label and the help */
+enum { W_OWN, W_DRY, W_RAIN, W_RANDOM, W_ROWS };
+#define TEXTS 14
+static const char *const k_text[TEXTS] = { "day", "night", "day-night", "time of day", "Specify the time of day.", "time", "24 h",
+    "normal", "dry", "rain", "random", "weather", "Choose the weather. It changes how the race looks, not how the cars drive.", "" };
 static const double k_hour[T_ROWS] = { 12.0, 1.0 };
 
 #define SLOTS 7
@@ -63,6 +70,9 @@ static uint32_t g_type;                        /* the menus' kind of race: "Game
 static uint32_t g_loop, g_career;              /* the quick knockout's track list, the career's */
 static uint32_t g_ko, g_line;                  /* "Knockout.TimeOfDay", "Knockout.TrackNumber" */
 static uint32_t g_tab[3];                      /* guest: the rows' ids (all, night, 24 hours) */
+static uint32_t g_wrow;
+static uint32_t g_weather, g_wtab;             /* "Race.Weather", its rows' ids */
+static int g_wnow; static int g_wover;         /* the race's: W_OWN, W_DRY or W_RAIN; its rain needs clouds of ours */
 
 static uint32_t guest_text(const char *s){
     const uint32_t n = (uint32_t)strlen(s) + 1u, p = gheap_alloc(1, n, 1);
@@ -72,8 +82,8 @@ static uint32_t guest_text(const char *s){
 
 /* 004E06D0's override (pu_ext.c): a string of ours, or 0 */
 uint32_t pu_daytime_string(uint32_t id){
-    static uint32_t copy[7];
-    if (id < ID_ROW || id > ID_CLOCK2) return 0;
+    static uint32_t copy[TEXTS];
+    if (id < ID_ROW || id >= ID_ROW + TEXTS) return 0;
     const uint32_t k = id - ID_ROW;
     if (!copy[k]) copy[k] = guest_text(k_text[k]);
     return copy[k];
@@ -230,7 +240,15 @@ static int make(CPU *c){
         MR32(t) = ID_ROW; MR32(t + 4u) = ID_ROW + 1u; MR32(t + 12u) = ID_CLOCK; MR32(t + 20u) = ID_CLOCK2;
         g_tab[0] = t; g_tab[1] = t + 4u; g_tab[2] = t + 12u;
     }
+    if (!g_wtab){
+        g_wtab = gheap_alloc(1, 4u * (W_ROWS + 1u), 1);
+        for (uint32_t i = 0; i < W_ROWS; i++) MR32(g_wtab + 4u * i) = ID_WEATHER + i;
+    }
     if (find(c, name[0])) return 1;
+    { static uint32_t wname; if (!wname) wname = guest_text("Race.Weather");
+      const uint32_t was = g_weather ? g_wrow : 0u;
+      g_weather = new_row(c, wname);
+      if (g_weather){ MR32(g_weather + 0x24u) = MR32(g_weather + 0x28u) = g_wtab; MR32(g_weather + 0x14u) = W_ROWS; MR32(g_weather + 0x18u) = was; } }
     for (int i = 0; i < SLOTS; i++){
         g_slot[i].track = find(c, 0x005DB0E0u - 0x10u * (uint32_t)i);  /* "Track1.Track" .. "Track7.Track" */
         g_slot[i].time = new_row(c, name[i]);
@@ -286,6 +304,7 @@ static void sync_slot(CPU *c, int i, int fresh, int loaded){
 void pu_daytime_tick(CPU *c, int page){
     const uint32_t eax = c->eax, ecx = c->ecx, edx = c->edx, eip = c->eip;
     if (make(c)){
+        if (g_weather) g_wrow = MR32(g_weather + 0x18u);
         const uint32_t type = find(c, 0x005CD698u), acc = g_slot[0].time;             /* "Game.GameType" */
         g_type = type ? vcall(c, type, 0x28u, NULL, 0) : 0;
         for (int i = 0; i < (g_type == 2u ? SLOTS : 1); i++) sync_slot(c, i, 0, -1);
@@ -315,11 +334,13 @@ void sub_004b7fd0(CPU *restrict c){
     if (on){
         for (int i = 0; i < SLOTS; i++){ rows(g_slot[i].time, K_DAY); MR32(g_slot[i].time + 0x18u) = ~0u; }
         for (int i = 0; i < g_prefs; i++) if (g_pref[i].acc) remember(i, 0);
+        if (g_weather) MR32(g_weather + 0x18u) = 0;
     }
     c->eax = eax; c->ecx = ecx; c->edx = edx; c->eip = eip;
     sub_004b7fd0_orig(c);
     if (!on || !make(c)) return;
     eax = c->eax; ecx = c->ecx; edx = c->edx; eip = c->eip;
+    if (g_weather){ if (MR32(g_weather + 0x18u) >= W_ROWS) MR32(g_weather + 0x18u) = 0; g_wrow = MR32(g_weather + 0x18u); }
     int n = 0;
     for (int i = 0; i < g_prefs; i++) if (g_pref[i].acc){ remember(i, MR32(g_pref[i].acc + 0x18u) == 1u); n += g_pref[i].other; }
     const uint32_t type = find(c, 0x005CD698u);
@@ -353,7 +374,16 @@ void pu_daytime_setup(uint32_t ret, int type){
     fprintf(stderr, "[tod] race setup of type %d, race %u: %s\n", type, i + 1u,
             type == 3 ? g_net < 0 ? "no row from the creator" : k_text[g_net] : row < 0 ? "own light" : k_text[row]);
     g_single = row;
+    const char *e = getenv("PU_WEATHER");                       /* tests: 0 .. 3 */
+    int w = e && *e ? atoi(e) : type >= 0 && type <= 2 ? (int)g_wrow : W_OWN;
+    if (w == W_RANDOM){ static uint32_t seed; if (!seed) seed = (uint32_t)time(NULL); seed = seed * 1664525u + 1013904223u; w = seed >> 30 & 1u ? W_RAIN : W_OWN; }
+    g_wnow = w;
+    g_wover = w == W_RAIN && (i >= SLOTS || strcasecmp(g_slot[i].dir, "autobahn"));      /* the Autobahn has its own clouds */
+    fprintf(stderr, "[weather] %s on %s\n", w >= 0 && w < W_ROWS ? k_text[7 + w] : "?", i < SLOTS ? g_slot[i].dir : "?");
 }
+/* the race's rain: below 0 the track's own (pu_night.c 0045A8E0, pu_nlook.c); 1 = a sky and a light for it (renderer/dx11z/ground_fx.cpp) */
+float pu_weather(void){ return g_wnow == W_RAIN ? 0.6f : g_wnow == W_DRY ? 0.0f : -1.0f; }
+int pu_weather_overcast(void){ return g_wover && !MR32(0x0065B928u); }
 
 /* the hour a race on this track (its folder) stands still at; -1 = the track's own light */
 double pu_daytime_hour(const char *dir){

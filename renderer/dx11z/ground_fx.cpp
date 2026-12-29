@@ -15,6 +15,8 @@
 extern "C" uint8_t* g_mem;
 extern "C" int pu_shadow_cars(float* o, uint32_t* id, int max, float* sun);     // runtime/pu_paint.c
 extern "C" int pu_player_speed(float* v);       // runtime/pu_paint.c: the player's car's velocity, world, m/s
+extern "C" int pu_weather_overcast(void);                                       // runtime/pu_daytime.c
+extern "C" float r_scene_dark(void);
 extern "C" float pu_rain(void);                                                 // runtime/pu_night.c
 
 namespace {
@@ -29,7 +31,7 @@ float2 PS(O i) : SV_Target { return float2(1.0, i.h); }
 // the ground rushing by: every point of the last picture smeared along its way across the screen in a sixtieth of a second, by its depth;
 // only the car's travel counts, not the camera's turns; the cars themselves stay sharp
 const char kBlur[] = R"HLSL(
-cbuffer B : register(b0) { float4 d, proj, vp, ps, zb, e[8], r[24]; };     // d: the camera's way (its own axes; w: cars); e, r: the cars' boxes and frames
+cbuffer B : register(b0) { float4 d, proj, vp, ps, zb, e[8], r[24], g; };     // d: the camera's way (its own axes; w: cars); e, r: the cars' boxes and frames
 Texture2D tx : register(t0); SamplerState sam : register(s0);
 #ifdef MS
 Texture2DMS<float> dx : register(t1);
@@ -58,15 +60,23 @@ bool Car(float3 P, int n) {
     }
     return false;
 }
+// a rainy sky over a track made for the sun: g = how much, the haze's share by the distance (0 under a roof), how dark it is
+float4 Grey(float4 c, float3 P) {
+    if (g.x <= 0.0) return c;
+    float w = -P.z, l = dot(c.rgb, float3(0.299, 0.587, 0.114)), far = 1.0 - exp(-w * 0.0035), sky = smoothstep(500.0, 900.0, w);
+    float3 mist = lerp(float3(0.57, 0.61, 0.65), float3(0.055, 0.065, 0.085), g.z);
+    float3 flat = lerp(c.rgb, l * float3(0.95, 1.0, 1.05), 0.38) * lerp(0.86, 0.95, g.z);
+    return float4(lerp(c.rgb, lerp(flat, mist * lerp(1.0, 0.72 + 0.5 * l, sky), lerp(far * 0.80, 0.90, sky) * g.y), g.x), c.a);
+}
 float4 PS(float4 pos : SV_Position) : SV_Target {
     float4 c = tx.SampleLevel(sam, pos.xy / zb.zw, 0);
     float3 P = At(pos.xy);
-    if (P.z < -400.0 || Car(P, (int)d.w % 100)) discard;
+    if (P.z < -400.0 || Car(P, (int)d.w % 100) || dot(d.xyz, d.xyz) < 1e-8) { if (g.x <= 0.0) discard; return Grey(c, P); }
     float3 Q = P + d.xyz;
     if (Q.z > 0.35 * P.z) Q = P + d.xyz * (0.65 * -P.z / max(Q.z - P.z, 1e-3));      // not through the camera
     float2 v = Px(Q) - pos.xy;
     float len = length(v), most = 0.045 * zb.z; if (len > most) { v *= most / len; len = most; }
-    if (len < 1.0) discard;
+    if (len < 1.0) { if (g.x <= 0.0) discard; return Grey(c, P); }
     float j = frac(52.9829189 * frac(dot(floor(pos.xy), float2(0.06711056, 0.00583715)))) - 0.5, lod = clamp(log2(len / 14.0), 0.0, 3.0);
     float4 acc = float4(c.rgb, 1.0);
     [loop] for (int i = 0; i < 14; ++i) {
@@ -75,10 +85,11 @@ float4 PS(float4 pos : SV_Position) : SV_Target {
         if (Car(At(q), min((int)d.w % 100, 4))) continue;
         acc += float4(tx.SampleLevel(sam, q / zb.zw, lod).rgb, 1.0);
     }
-    return float4(acc.rgb / acc.w, c.a);
+    return Grey(float4(acc.rgb / acc.w, c.a), P);
 }
 )HLSL";
-struct BlurConstants { float d[4], proj[4], vp[4], ps[4], zb[4], e[kCars][4], r[kCars][3][4]; };
+struct BlurConstants { float d[4], proj[4], vp[4], ps[4], zb[4], e[kCars][4], r[kCars][3][4], g[4]; };
+float g_over = 0, g_roof = 0, g_roofTo = 0;         // the grey sky's share, the roof over the road ahead
 struct Shape { uint32_t id; ID3D11Buffer* vb; int n; float dist; long seen; } g_shape[48];
 struct Car { uint32_t id; float turn[4], pos[3], row[9], w, y0, z0, z1, dist; int shape; } g_car[kCars];
 int g_nCars = 0, g_shadows = -1, g_wetOn = -1, g_blurOn = -1;
@@ -213,10 +224,29 @@ void Travel(const GroundView& v) {
     g_moving += (to - g_moving) * (float)fmin(1.0, dt * 6.0);
     for (int i = 0; i < 3; ++i) g_way[i] = have ? vel[i] : 0;
 }
+// the game's drawing state, put back after our own draws
+struct Keep {
+    ID3D11DeviceContext* c; ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11InputLayout* il = nullptr; ID3D11RasterizerState* rs = nullptr;
+    ID3D11DepthStencilState* ds = nullptr; UINT ref = 0; D3D11_PRIMITIVE_TOPOLOGY topo; ID3D11Buffer* cb = nullptr; ID3D11ShaderResourceView* t[2] = {}; ID3D11SamplerState* sm = nullptr;
+    ID3D11BlendState* bs = nullptr; FLOAT bf[4]; UINT mask = 0;
+    D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT nvp = ARRAYSIZE(vps);
+    explicit Keep(ID3D11DeviceContext* k) : c(k) {
+        c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->IAGetInputLayout(&il); c->IAGetPrimitiveTopology(&topo); c->OMGetBlendState(&bs, bf, &mask);
+        c->RSGetState(&rs); c->OMGetDepthStencilState(&ds, &ref); c->RSGetViewports(&nvp, vps); c->PSGetConstantBuffers(0, 1, &cb); c->PSGetShaderResources(0, 2, t); c->PSGetSamplers(0, 1, &sm);
+    }
+    ~Keep() {
+        Bloom_BindTargets(g_dx);
+        c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->IASetInputLayout(il); c->IASetPrimitiveTopology(topo); c->RSSetState(rs); c->OMSetDepthStencilState(ds, ref);
+        c->RSSetViewports(nvp, vps); c->PSSetConstantBuffers(0, 1, &cb); c->PSSetShaderResources(0, 2, t); c->PSSetSamplers(0, 1, &sm); c->OMSetBlendState(bs, bf, mask);
+        Rel(vs); Rel(ps); Rel(il); Rel(rs); Rel(ds); Rel(cb); Rel(t[0]); Rel(t[1]); Rel(sm); Rel(bs);
+    }
+};
+float Dusk() { return *(int16_t*)(g_mem + 0x00628A28u) ? 1.0f : 0.8f * fminf(1.0f, r_scene_dark() * 1.1f); }
 void DrawBlur() {
     const float speed = sqrtf(Dot(g_way, g_way));
     float s = (speed - 14.0f) / 36.0f; s = s < 0 ? 0 : s > 1 ? 1 : s; s = s * s * (3 - 2 * s) * g_moving * (BlurOn() > 1 ? 2.0f : 1.0f) / 70.0f;
-    if (s * speed < 0.05f) return;
+    if (s * speed < 0.05f) s = 0;
+    if (s <= 0 && g_over <= 0) return;
     ID3D11DeviceContext* c = g_dx.context;
     if (!g_bps) {
         if (g_blurFailed) return;
@@ -237,15 +267,11 @@ void DrawBlur() {
     k.d[0] = -Dot(g_way, v.R) * s; k.d[1] = -Dot(g_way, v.U) * s; k.d[2] = Dot(g_way, v.F) * s; k.d[3] = (float)g_nCars + (*(int16_t*)(g_mem + 0x00627F3Cu) == 1 ? 100.0f : 0.0f);
     memcpy(k.proj, v.proj, 16); memcpy(k.vp, v.vp, 16); memcpy(k.ps, g_k.ps, 16); memcpy(k.zb, g_k.zb, 16); k.zb[0] = g_A; k.zb[1] = g_B;
     for (int i = 0; i < g_nCars; ++i) { memcpy(k.e[i], g_k.car[i][6], 16); Frame(v, g_car[i], k.r[i]); }
+    { k.g[0] = g_over; k.g[1] = 1.0f - g_roof; k.g[2] = Dusk(); }
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(c->Map(g_bcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
     memcpy(m.pData, &k, sizeof k); c->Unmap(g_bcb, 0);
-    ID3D11VertexShader* vs = nullptr; ID3D11PixelShader* ps = nullptr; ID3D11InputLayout* il = nullptr; ID3D11RasterizerState* rs = nullptr;
-    ID3D11DepthStencilState* ds = nullptr; UINT ref = 0; D3D11_PRIMITIVE_TOPOLOGY topo; ID3D11Buffer* cb = nullptr; ID3D11ShaderResourceView* t[2] = {}; ID3D11SamplerState* sm = nullptr;
-    ID3D11BlendState* bs = nullptr; FLOAT bf[4]; UINT mask = 0;
-    D3D11_VIEWPORT vps[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]; UINT nvp = ARRAYSIZE(vps);
-    c->VSGetShader(&vs, nullptr, nullptr); c->PSGetShader(&ps, nullptr, nullptr); c->IAGetInputLayout(&il); c->IAGetPrimitiveTopology(&topo); c->OMGetBlendState(&bs, bf, &mask);
-    c->RSGetState(&rs); c->OMGetDepthStencilState(&ds, &ref); c->RSGetViewports(&nvp, vps); c->PSGetConstantBuffers(0, 1, &cb); c->PSGetShaderResources(0, 2, t); c->PSGetSamplers(0, 1, &sm);
+    const Keep keep(c);
     ID3D11ShaderResourceView* in[2] = {g_sceneSrv, g_depthSrv};
     c->OMSetRenderTargets(1, &g_dx.rtv, nullptr); c->OMSetBlendState(g_none, nullptr, 0xFFFFFFFF); c->OMSetDepthStencilState(nullptr, 0); c->RSSetState(g_rs);
     const D3D11_VIEWPORT vp = {(float)DX11_PictureX(g_dx), 0, (float)DX11_PictureW(g_dx), (float)g_dx.height, 0, 1}; c->RSSetViewports(1, &vp);
@@ -253,10 +279,41 @@ void DrawBlur() {
     c->VSSetShader(g_bvs, nullptr, 0); c->PSSetShader(g_bps, nullptr, 0); c->PSSetConstantBuffers(0, 1, &g_bcb); c->PSSetShaderResources(0, 2, in); c->PSSetSamplers(0, 1, &g_sam);
     c->Draw(3, 0);
     ID3D11ShaderResourceView* no[2] = {}; c->PSSetShaderResources(0, 2, no);
-    Bloom_BindTargets(g_dx);
-    c->VSSetShader(vs, nullptr, 0); c->PSSetShader(ps, nullptr, 0); c->IASetInputLayout(il); c->IASetPrimitiveTopology(topo); c->RSSetState(rs); c->OMSetDepthStencilState(ds, ref);
-    c->RSSetViewports(nvp, vps); c->PSSetConstantBuffers(0, 1, &cb); c->PSSetShaderResources(0, 2, t); c->PSSetSamplers(0, 1, &sm); c->OMSetBlendState(bs, bf, mask);
-    Rel(vs); Rel(ps); Rel(il); Rel(rs); Rel(ds); Rel(cb); Rel(t[0]); Rel(t[1]); Rel(sm); Rel(bs);
+}
+// the mirror comes after the big picture: greyed by itself, all of it a little, its sky (behind 500 m) nearly all
+bool g_mirrorNew = false; GroundView g_mirror;
+const char kFlat[] = "cbuffer B : register(b0) { float4 k; }; float4 VS(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3 : -1, i == 2 ? -3 : 1, 0, 1); } float4 PS() : SV_Target { return k; }";
+ID3D11VertexShader* g_fvs = nullptr; ID3D11PixelShader* g_fps = nullptr; ID3D11Buffer* g_fcb = nullptr; ID3D11BlendState* g_over1 = nullptr; ID3D11DepthStencilState* g_behind = nullptr; bool g_flatFailed = false;
+void DrawMirror() {
+    g_mirrorNew = false;
+    if (g_flatFailed || !g_abKnown || !g_dx.rtv || !g_dx.dsv) return;
+    ID3D11DeviceContext* c = g_dx.context;
+    if (!g_fps) {
+        ID3DBlob *v = nullptr, *p = nullptr;
+        const D3D11_BUFFER_DESC bd = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+        D3D11_BLEND_DESC b = {}; b.RenderTarget[0] = {TRUE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 15};
+        D3D11_DEPTH_STENCIL_DESC z = {}; z.DepthEnable = TRUE; z.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO; z.DepthFunc = D3D11_COMPARISON_LESS;
+        const bool ok = SUCCEEDED(D3DCompile(kFlat, sizeof kFlat - 1, "flat", nullptr, nullptr, "VS", "vs_4_0", 0, 0, &v, nullptr)) && SUCCEEDED(D3DCompile(kFlat, sizeof kFlat - 1, "flat", nullptr, nullptr, "PS", "ps_4_0", 0, 0, &p, nullptr)) &&
+                        SUCCEEDED(g_dx.device->CreateVertexShader(v->GetBufferPointer(), v->GetBufferSize(), nullptr, &g_fvs)) && SUCCEEDED(g_dx.device->CreatePixelShader(p->GetBufferPointer(), p->GetBufferSize(), nullptr, &g_fps)) &&
+                        SUCCEEDED(g_dx.device->CreateBuffer(&bd, nullptr, &g_fcb)) && SUCCEEDED(g_dx.device->CreateBlendState(&b, &g_over1)) && SUCCEEDED(g_dx.device->CreateDepthStencilState(&z, &g_behind));
+        Rel(v); Rel(p);
+        if (!ok) { g_flatFailed = true; fprintf(stderr, "[ground] the mirror stays as it is\n"); return; }
+    }
+    const float *m = g_mirror.vp, *q = g_k.ps, W = (float)g_dx.width, H = (float)g_dx.height;
+    const float x0 = (q[0] + (m[0] - fabsf(m[2])) * q[2] * q[1]) * W, x1 = (q[0] + (m[0] + fabsf(m[2])) * q[2] * q[1]) * W, y0 = (m[1] - fabsf(m[3])) * q[3] * H, y1 = (m[1] + fabsf(m[3])) * q[3] * H;
+    if (!(x1 - x0 > 8) || !(y1 - y0 > 4) || x0 < -1 || y0 < -1 || x1 > W + 1 || y1 > H + 1 || x1 - x0 > 0.6f * W) return;
+    const Keep keep(c);
+    const float dk = Dusk(), far0 = g_A - g_B / 500.0f;
+    c->OMSetRenderTargets(1, &g_dx.rtv, g_dx.dsv); c->OMSetBlendState(g_over1, nullptr, 0xFFFFFFFF); c->RSSetState(g_rs);
+    c->IASetInputLayout(nullptr); c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    c->VSSetShader(g_fvs, nullptr, 0); c->PSSetShader(g_fps, nullptr, 0); c->PSSetConstantBuffers(0, 1, &g_fcb);
+    for (int i = 0; i < 2; ++i) {
+        const float k[4] = {0.57f + (0.055f - 0.57f) * dk, 0.61f + (0.065f - 0.61f) * dk, 0.65f + (0.085f - 0.65f) * dk, (i ? 0.88f : 0.30f) * (1.0f - g_roof)};
+        const float s = i ? 0.92f : 0.75f, o[4] = {k[0] * s, k[1] * s, k[2] * s, k[3]};
+        const D3D11_VIEWPORT vp = {x0, y0, x1 - x0, y1 - y0, i ? far0 : 0.0f, 1}; c->RSSetViewports(1, &vp);
+        c->UpdateSubresource(g_fcb, 0, nullptr, o, 0, 0); c->OMSetDepthStencilState(i ? g_behind : nullptr, 0);
+        if (!i) { c->OMSetRenderTargets(1, &g_dx.rtv, nullptr); c->Draw(3, 0); c->OMSetRenderTargets(1, &g_dx.rtv, g_dx.dsv); } else c->Draw(3, 0);
+    }
 }
 bool OnScreen(const GroundView& v, const Car& a) {
     for (int i = 0; i < 8; ++i) {
@@ -272,7 +329,9 @@ bool OnScreen(const GroundView& v, const Car& a) {
 }
 }  // namespace
 
-bool Ground_On() { return Shadows() || WetOn() || BlurOn(); }
+bool Ground_On() { return Shadows() || WetOn() || BlurOn() || pu_weather_overcast(); }
+bool Ground_Overcast() { return pu_weather_overcast() != 0; }
+extern "C" float r_roof(void) { return g_roof; }
 bool Ground_Blur() { return BlurOn() > 0; }
 bool Ground_Wet() { return g_wet > 0.01f; }
 extern "C" int r_car_shadow_ours(uint32_t id) {
@@ -292,6 +351,8 @@ void Ground_NewFrame(const GroundView& v) {
         g_wet = g_wet < 0 ? to : g_wet + (to > g_wet ? 0.004f : 0.0006f) * (to - g_wet);      // it dries slowly
         if (g_wet < 0.01f && to <= 0) g_wet = 0;
     }
+    g_over = Ground_Overcast() ? 1.0f : 0.0f;
+    g_roof += (g_roofTo - g_roof) * 0.06f; if (g_roof < 0.01f) g_roof = 0; g_roofTo = 0;
     if (BlurOn()) Travel(v);
     if (!Shadows() && !BlurOn()) return;
     static float o[64][20]; static uint32_t id[64];
@@ -328,6 +389,7 @@ void Ground_NewFrame(const GroundView& v) {
 }
 void Ground_SetView(const GroundView& v) {
     if (!g_ready) return;
+    if (g_sceneDone && g_over > 0) { g_mirror = v; g_mirrorNew = true; }
     GroundConstants& k = g_k;
     k.up[0] = v.R[1]; k.up[1] = v.U[1]; k.up[2] = -v.F[1]; k.up[3] = g_wet > 0 ? g_wet : 0;
     k.x[0] = v.R[0]; k.x[1] = v.U[0]; k.x[2] = -v.F[0]; k.x[3] = v.pos[0];
@@ -354,7 +416,7 @@ void Ground_Bind() {
 }
 void Ground_SeeDraw(const float* v, int stride, int count) {
     auto V = [&](int i) { return (const float*)((const char*)v + (size_t)i * stride); };
-    if ((Ground_Wet() || BlurOn()) && !g_abKnown && g_dx.depthBias == 0.0f && count > 60) {     // depth = A - B q, from two corners
+    if ((Ground_Wet() || BlurOn() || g_over > 0) && !g_abKnown && g_dx.depthBias == 0.0f && count > 60) {     // depth = A - B q, from two corners
         int a = 0, b = 0;
         for (int i = 1; i < count; ++i) { if (V(i)[3] < V(a)[3]) a = i; if (V(i)[3] > V(b)[3]) b = i; }
         const float dq = V(b)[3] - V(a)[3];
@@ -380,7 +442,33 @@ void Ground_SeeDraw(const float* v, int stride, int count) {
         if (in(l) && in(l + 3) && in(l + 6)) g_pick.insert(g_pick.end(), l, l + 9);
     }
 }
+// a roof: solid track over the point 16 m ahead, 2 to 25 m above the camera (that column is a line in the picture)
+void Ground_SeeTrack(const float* v, int stride, int count) {
+    if (pu_rain() <= 0 && !Ground_Overcast() && g_roof <= 0) return;
+    if (g_roofTo > 0 || g_sceneDone) return;
+    const GroundView& c = g_first; float f[3] = {c.F[0], 0, c.F[2]}; const float l = sqrtf(Dot(f, f)); if (l < 0.3f) return;
+    const float at[2] = {c.pos[0] + f[0] / l * 16.0f, c.pos[2] + f[2] / l * 16.0f}, d[3] = {f[0] / l * 16.0f, 2.0f, f[2] / l * 16.0f};
+    const float z = Dot(d, c.F); if (z < 4.0f) return;
+    const float sx = (Dot(d, c.R) / z * c.proj[0] + c.proj[2]) * c.vp[2] + c.vp[0];
+    auto V = [&](int i) { return (const float*)((const char*)v + (size_t)i * stride); };
+    for (int i = 0; i + 2 < count; i += 3) {
+        const float *t[3] = {V(i), V(i + 1), V(i + 2)};
+        const float tol = 60.0f;                       // the camera may roll
+        if ((t[0][0] < sx - tol && t[1][0] < sx - tol && t[2][0] < sx - tol) || (t[0][0] > sx + tol && t[1][0] > sx + tol && t[2][0] > sx + tol)) continue;
+        float w[3][3];
+        for (int k = 0; k < 3; ++k) {
+            const float q = 1.0f / fmaxf(t[k][3], 1e-6f), x = ((t[k][0] - c.vp[0]) / c.vp[2] - c.proj[2]) / c.proj[0] * q, y = -((t[k][1] - c.vp[1]) / c.vp[3] - c.proj[3]) / c.proj[1] * q;
+            for (int j = 0; j < 3; ++j) w[k][j] = c.pos[j] + c.R[j] * x + c.U[j] * y + c.F[j] * q;
+        }
+        float e[3], s = 0;
+        for (int k = 0; k < 3; ++k) { const float *a = w[(k + 1) % 3], *b = w[(k + 2) % 3]; e[k] = (b[0] - a[0]) * (at[1] - a[2]) - (b[2] - a[2]) * (at[0] - a[0]); s += e[k]; }
+        if (fabsf(s) < 1e-4f || e[0] * s < 0 || e[1] * s < 0 || e[2] * s < 0) continue;
+        const float up = (e[0] * w[0][1] + e[1] * w[1][1] + e[2] * w[2][1]) / s - c.pos[1];
+        if (up > 2.0f && up < 25.0f) { g_roofTo = 1.0f; return; }
+    }
+}
 void Ground_SceneDone() {
+    if (g_mirrorNew && g_sceneDone) DrawMirror();
     if (g_sceneDone || !g_ready) return;
     g_sceneDone = true;
     if (g_want) {
@@ -401,7 +489,7 @@ void Ground_SceneDone() {
         g_want = 0;
     }
     g_haveScene = false;
-    if ((!Ground_Wet() && !BlurOn()) || !g_dx.rtv || !g_dx.depthBuffer) return;
+    if ((!Ground_Wet() && !BlurOn() && g_over <= 0) || !g_dx.rtv || !g_dx.depthBuffer) return;
     ID3D11DeviceContext* c = g_dx.context;
     if (!g_scene || g_sceneW != (UINT)g_dx.width || g_sceneH != (UINT)g_dx.height) {
         Rel(g_scene); Rel(g_sceneSrv); Rel(g_depth); Rel(g_depthSrv);
@@ -424,18 +512,20 @@ void Ground_SceneDone() {
     c->GenerateMips(g_sceneSrv);
     c->CopyResource(g_depth, g_dx.depthBuffer);
     g_kept = g_first; g_haveScene = true;
-    if (BlurOn() && g_abKnown) DrawBlur();
+    if ((BlurOn() || g_over > 0) && g_abKnown) DrawBlur();
 }
 void Ground_FrameEdge() {
+    if (g_mirrorNew && g_ready) DrawMirror();
+    g_mirrorNew = false;
     g_sceneDone = false;
     if (U32(0x0065B928u)) {              // the menus: the next race has other cars and weather
-        g_nCars = 0; g_wet = -1; g_haveScene = false; g_want = 0;
+        g_nCars = 0; g_wet = -1; g_haveScene = false; g_want = 0; g_roof = g_roofTo = 0;
         for (Shape& s : g_shape) { Rel(s.vb); s = {}; }
     }
 }
 void Ground_Shutdown() {
     for (Shape& s : g_shape) { Rel(s.vb); s = {}; }
     Rel(g_cb); Rel(g_scb); Rel(g_box); Rel(g_vs); Rel(g_ps); Rel(g_il); Rel(g_atlasRtv); Rel(g_atlasSrv); Rel(g_atlas); Rel(g_atlasDsv); Rel(g_atlasD);
-    Rel(g_bvs); Rel(g_bps); Rel(g_bcb); Rel(g_sceneSrv); Rel(g_scene); Rel(g_depthSrv); Rel(g_depth); Rel(g_rs); Rel(g_ds); Rel(g_none); Rel(g_sam);
+    Rel(g_fvs); Rel(g_fps); Rel(g_fcb); Rel(g_over1); Rel(g_behind); Rel(g_bvs); Rel(g_bps); Rel(g_bcb); Rel(g_sceneSrv); Rel(g_scene); Rel(g_depthSrv); Rel(g_depth); Rel(g_rs); Rel(g_ds); Rel(g_none); Rel(g_sam);
     g_ready = false; g_haveScene = false;
 }

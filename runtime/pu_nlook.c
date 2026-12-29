@@ -191,6 +191,7 @@ void sub_0045a910(CPU *restrict c){
     MR32(0x005CF104u) = own ? loud : 40u + (uint32_t)(86.0f * v);
     MRF32(0x005CF0C8u) = own ? far : 0.4f - 0.08f * v;
     if (!own) c->st[c->top & 7] = v > 0.0f ? 0.135 : 0.0;
+    { float pu_weather(void); if (pu_weather() == 0.0f) c->st[c->top & 7] = 0.0; }
 }
 void sub_0045a940(CPU *restrict c){ sub_0045a940_orig(c); own_or(c, NL_SNOW); }
 

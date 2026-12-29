@@ -638,6 +638,8 @@ int pu_night_rain(void){ return g_rain && g_np && !g_idle && g_force < 0.0f && l
 void sub_0045a8e0_orig(CPU *);
 static float roof_at(const float *p);
 #define RAIN_AMOUNT 0.55      /* user 2026-12-18: 0.8 was 1.5 x too much */
+float pu_weather(void);
+float r_roof(void) __attribute__((weak));        /* renderer/dx11z/ground_fx.cpp: the road ahead is under a roof, 0..1 */
 static float g_rain_now; static uint32_t g_rain_at;
 /* the rain on the player's stretch of the track, 0..1 (renderer/dx11z/ground_fx.cpp: wet roads); it is asked for once a step */
 float pu_rain(void){ return MR32(0x00606AC4u) - g_rain_at < 64u ? g_rain_now : 0.0f; }
@@ -645,18 +647,19 @@ void sub_0045a8e0(CPU *restrict c){
     sub_0045a8e0_orig(c);
     g_rain_now = (float)c->st[c->top & 7]; g_rain_at = MR32(0x00606AC4u);
     const float set = pu_look(NL_RAIN);                /* TOD2: the night tool's rain; below 0 = the track's own */
-    if (set < 0.0f && !pu_night_rain()) return;
+    const float want = pu_weather();                   /* the menus' weather (runtime/pu_weather.c); below 0 = the track's own */
+    if (set < 0.0f && want < 0.0f && !pu_night_rain()) return;
     float lm_rain(void);
-    double d = set >= 0.0f ? (double)set : RAIN_AMOUNT * (double)lm_rain();       /* the track's own sky has no rain: the rain is ours */
+    double d = want >= 0.0f ? (double)want : set >= 0.0f ? (double)set : RAIN_AMOUNT * (double)lm_rain();       /* the track's own sky has no rain: the rain is ours */
     /* none under a roof (the tunnel; user 2026-12-18 "rain in the tunnel"): the player's car (0065741C, the racers' list) */
     const int pl = (int)MR32(0x0065741Cu);
     const uint32_t car = pl >= 0 && pl < 16 ? MR32(CARS_L_RACER + 4u * (uint32_t)pl) : 0u;
     if (car >= 0x10000u && car < GUEST_END - 0x10000u){
         float p[3]; memcpy(p, g_mem + car + 0x330, 12);
-        const float r = roof_at(p);
+        const float r = r_roof ? r_roof() : roof_at(p);
         d *= 1.0 - (double)r;
         static int under = 0;
-        if ((r > 0.5f) != under){ under = r > 0.5f;
+        if (0.0f <= want && (r > 0.5f) != under){ under = r > 0.5f;
             fprintf(stderr, "[night] NIGHT4 %s a roof at %.1f s of race (%.0f %.0f %.0f): %s\n", under ? "under" : "out from under",
                     lm_race_seconds(), (double)p[0], (double)p[1], (double)p[2], under ? "no rain" : "the rain again"); }
     }

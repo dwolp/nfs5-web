@@ -284,6 +284,7 @@ void r_flushwindow(void) { if (g_dx.context) g_dx.context->Flush(); }
 
 // BLOOM1: on = 1 the sun, brighter than the lamps (settings.ini glow_sun), 2 its lens flares: spots in the lens do not glow
 extern "C" void r_capture_sun(int on) {
+    g_dx.sunHidden = on != 0 && Ground_Overcast();
     if (g_dx.captureAlphaMask) { g_dx.sunSpriteDraw = on != 0; State_ApplyBlend(); return; }   // REFLECT1: the cube keeps the sun in its alpha
     static float share = -1.0f;
     if (share < 0.0f) share = ReadDisplayIniFloat("glow_sun", 10.0f);

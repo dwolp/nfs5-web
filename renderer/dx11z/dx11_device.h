@@ -103,6 +103,7 @@ struct DX11Device {
     bool                    sunMaskHooks = false;
     bool                    captureAlphaMask = false;
     bool                    sunSpriteDraw = false;
+    bool                    sunHidden = false;     // r_capture_sun: these draws are left out
     bool                    sunMaskDraw = false;
     ID3D11RasterizerState*  rasterState     = nullptr;
     // [Glide comparison 0..7][write enabled]. ALWAYS + no writes is the 2D default.
