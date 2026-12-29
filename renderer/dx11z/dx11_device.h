@@ -73,6 +73,7 @@ struct DX11Device {
     ID3D11SamplerState*     samplerPoint    = nullptr;
     ID3D11BlendState*       blendAlpha      = nullptr;
     ID3D11BlendState*       blendOpaque     = nullptr;
+    ID3D11BlendState*       blendCutout     = nullptr;   // EDGE1: opaque, coverage from alpha
     ID3D11BlendState*       blendNoColor    = nullptr;
     // G1: THRASH state 0x38 -> dx7z grAlphaBlendFunction: 0 SrcA/InvSrcA,
     // 1 SrcA/ONE (additive), 2 ZERO/InvSrcA, 3 DstColor/ZERO (modulate).
@@ -156,6 +157,7 @@ struct DX11Device {
     // AA1: alpha-to-coverage blend state currently bound (shader sharpens
     // alpha at the test threshold instead of discarding).
     bool    a2cActive = false;
+    int     cutoutEdge = 0;       // EDGE1: 1 smooth outline, 2 the same without coverage
     bool    hardCutoutActive = false; // World cutouts: discard, opaque survivors, clamp sampler.
 };
 

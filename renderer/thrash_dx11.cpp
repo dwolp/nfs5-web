@@ -25,6 +25,7 @@
 #include "dx11z/dx11_state.h"
 #include "dx11z/dx11_draw.h"
 #include "dx11z/car_fx.h"
+#include "dx11z/headlights.h"
 #include "dx11z/log.h"
 
 extern "C" uint8_t* g_mem;
@@ -455,6 +456,7 @@ void r_pageflip(void) {
     ScriptedKeys();
     ShotIfWanted();
     CarFx_FrameEdge(true);
+    Head_FrameEdge();
     // the GPU wait without the guest lock: the game's timer, sound and window
     // threads would otherwise stall for the whole vsync wait every frame
     // (frontend animations ran slow and jerky, the cursor lagged)

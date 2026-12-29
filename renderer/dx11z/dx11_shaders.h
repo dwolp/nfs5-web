@@ -30,7 +30,7 @@ cbuffer ScreenConstants : register(b0) {
     float4 fogColor;     // rgb, w = 1 when fog is on (Glide GR_FOG_WITH_TABLE_ON_Q)
     float4 fogParams;    // x = density, y = 1 / (1 - exp(-density * w63)), z = emissive gain, w = threshold
     float4 emissive;     // x = curve power; y = A2C; z = hard world cutout; w = MAT16 sun sprite in a capture
-    float4 glow;         // BLOOM1: x = this draw's share in the glow
+    float4 glow;         // BLOOM1: x = this draw's share in the glow; EDGE1: y = 1 a cutout's smooth outline, 2 the same without coverage
 };
 
 // AA1: with alpha-to-coverage the MSAA coverage follows the alpha, so the
@@ -128,7 +128,25 @@ PS_OUTPUT Output(float4 c) {
     PS_OUTPUT o; o.color = c; o.glow = float4(c.rgb * glow.x, c.a); return o;
 }
 
-PS_OUTPUT PSMain(PS_INPUT input) {
+// EDGE1: a keyed bitmap's alpha is 0 or 1 a texel: up close its outline was a staircase, far off a flicker. Up close: the alpha through
+// a cubic B-spline (four bilinear taps), which rounds the steps, cut at one half and softened over one pixel. Far off: the mip
+// chain's own alpha, the share of the pixel that is covered (the browser version's FAR1).
+float SmoothCutout(float2 uv, float a) {
+    float w, h;
+    txDiffuse.GetDimensions(w, h);
+    float2 dim = float2(w, h), g = uv * dim;
+    float major = max(length(ddx(g)), length(ddy(g)));
+    float2 t = g - 0.5, i = floor(t), f = t - i, f2 = f * f, f3 = f2 * f;
+    float2 w0 = (1.0 - f) * (1.0 - f) * (1.0 - f) / 6.0, w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0, w3 = f3 / 6.0, w2 = 1.0 - w0 - w1 - w3;
+    float2 s0 = w0 + w1, s1 = w2 + w3, p0 = (i - 0.5 + w1 / s0) / dim, p1 = (i + 1.5 + w3 / s1) / dim;
+    float b = s0.y * (s0.x * txDiffuse.SampleLevel(samLinear, p0, 0).a + s1.x * txDiffuse.SampleLevel(samLinear, float2(p1.x, p0.y), 0).a) +
+              s1.y * (s0.x * txDiffuse.SampleLevel(samLinear, float2(p0.x, p1.y), 0).a + s1.x * txDiffuse.SampleLevel(samLinear, p1, 0).a);
+    float nr = lerp(b, a, saturate(major * 2.0 - 1.0));       // finer than half a pixel a texel: nothing to round
+    float sharp = saturate((nr - 0.48) / max(fwidth(nr), 1e-4) + 0.5);
+    return lerp(sharp, saturate(a), saturate(log2(max(major, 1e-6))));
+}
+// the texture times the vertex colour, tested; texColor: the texture alone
+float4 TrackColor(PS_INPUT input, out float4 texColor) {
     float2 uv = input.uvq.xy / input.uvq.z;
     // G10: magnified 2D art: keep the bilinear footprint inside the
     // triangle's own sub-image (half a texel in) so neighbouring atlas texels
@@ -155,11 +173,21 @@ PS_OUTPUT PSMain(PS_INPUT input) {
         float2 halfTex = inset / float2(tw, th);
         uv = clamp(uv, halfTex, 1.0 - halfTex);
     }
-    float4 texColor = txDiffuse.Sample(samLinear, uv);
+    texColor = txDiffuse.Sample(samLinear, uv);
     float4 result = texColor * input.color;
+    if (glow.y > 0.5) {
+        float c = SmoothCutout(uv, texColor.a);
+        if (c < (glow.y > 1.5 ? 0.5 : 0.02)) discard;
+        result.a = glow.y > 1.5 ? 1.0 : c * input.color.a;
+        return result;
+    }
     if (AlphaTestDiscards(result.a))
         discard;
     result.a = CoverageAlpha(result.a);
+    return result;
+}
+PS_OUTPUT PSMain(PS_INPUT input) {
+    float4 texColor, result = TrackColor(input, texColor);
     result.rgb = ApplyFog(result.rgb, input.uvq.z);
     result.rgb = EmissiveGain(result.rgb, input.color.rgb);   // G12: 1:1 outside HDR captures
     return Output(SunMaskOutput(result));

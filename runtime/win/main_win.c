@@ -122,6 +122,8 @@ static int app_layout(void){
                       "; screens wider than this shape: the race's gauges and maps nearer the middle (1.78 = 16:9, 2.0 = a bit wider, 0 = at the edges)\nhud_aspect=1.78\n"
                       "; the glow of the sun and the lamps: 0 = off (as in 2000), 1 = normal, 2 = strong\nbloom=1\n"
                       "; the surroundings reflected in the cars' paint and windows: 0 = off (as in 2000), 1 = on\nreflections=1\n"
+                      "; the headlights light the road, the walls and the cars: 0 = the game's own (as in 2000), 1 = on\nheadlights=1\n"
+                      "; the outlines of trees, fences and skylines: 0 = blocky (as in 2000), 1 = smooth\nsmooth_edges=1\n"
                       "[game]\n"
                       "; 1 = play the two intro films at the start (Esc skips one)\nintro=0\n"
                       "; 0 = the plain game: no High Stakes tracks, no Hot Pursuit\nextras=1\n", f); fclose(f); } }

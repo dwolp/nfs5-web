@@ -245,6 +245,15 @@ static bool HardCutoutWanted(int blend) {
     // bitmaps still need the world-cutout discard.
     return g_dx.alphaRef >= 10.0f/255.0f && Tex_BoundIsKeyed();
 }
+// EDGE1: smooth outlines for keyed bitmaps: the world's cutouts by sample coverage (they write depth), the sorted ones and the
+// backdrop ring by their blend. settings.ini smooth_edges = 0 off.
+static int CutoutEdge(int blend, bool hard) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("SMOOTH_EDGES"); on = e && *e ? atoi(e) : ReadDisplayIniInt("smooth_edges", 1); }
+    if (on <= 0 || g_dx.captureAlphaMask || blend != 0) return 0;
+    if (hard) return !g_dx.depthWrite || (g_dx.msaaSamples > 1 && g_dx.blendCutout) ? 1 : 2;
+    return g_raceVideoMode && g_dx.depthComparison == 7 && !g_dx.depthWrite && g_dx.alphaRef > 0.0f && Tex_BoundIsKeyed() ? 1 : 0;
+}
 static void ApplyBlend() {
     if (!g_dx.context) return;
     auto it = g_states.find(THRASH_STATE_BLEND_MODE);
@@ -266,7 +275,10 @@ static void ApplyBlend() {
     }
     if (sunMask != g_dx.sunMaskDraw) { g_dx.sunMaskDraw = sunMask; DX11_MarkScreenCBDirty(g_dx); }
     if (!state) return;
+    const int edge = CutoutEdge(blend, hard);
+    if (edge == 1 && hard && g_dx.depthWrite) state = g_dx.blendCutout;
     DX11_SetBlend(g_dx, state);
+    if (edge != g_dx.cutoutEdge) { g_dx.cutoutEdge = edge; DX11_MarkScreenCBDirty(g_dx); }
     if (hard != g_dx.hardCutoutActive) {
         g_dx.hardCutoutActive = hard;
         DX11_MarkScreenCBDirty(g_dx);
@@ -286,7 +298,7 @@ static void RefreshCutoutPolicy() {
     const bool a2c = !hard && AlphaToCoverageWanted(blend);
     // Auxiliary passes may temporarily bind their own blend state. A depth
     // or alpha update must not overwrite it unless our policy actually changes.
-    if (hard != g_dx.hardCutoutActive || a2c != g_dx.a2cActive) ApplyBlend();
+    if (hard != g_dx.hardCutoutActive || a2c != g_dx.a2cActive || CutoutEdge(blend, hard) != g_dx.cutoutEdge) ApplyBlend();
 }
 
 void State_RefreshCutoutPolicy() { RefreshCutoutPolicy(); }

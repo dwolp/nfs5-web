@@ -417,13 +417,27 @@ int pu_wheel_cars(float *out, float *spins, int max){
  * 0 and 1), forward (+37C), up (+370), right = up x forward, all world; o[12] the night (1 / 0), o[13..15] left / right lamp, high
  * beams (car+D87). 0 in the menus or with no car.
  * HEADLIGHTS=0 off (then pu_head_old). */
-static int head_on(void){ static int on = -1; if (on < 0){ const char *e = getenv("HEADLIGHTS"); on = !(e && *e == '0'); } return on; }
+int r_headlights(void) __attribute__((weak));        /* renderer/dx11z/headlights.cpp (native): settings.ini headlights */
+float r_scene_dark(void) __attribute__((weak));      /* the same: 0..1 by the track's own light, for tracks at dusk */
+static int head_on(void){ static int on = -1; if (on < 0){ const char *e = getenv("HEADLIGHTS"); on = !(e && *e == '0'); } return on && (!r_headlights || r_headlights()); }
 /* the player's car in a race; 0 in the menus or with no car */
 static uint32_t head_car(void){
     const uint32_t n = MR32(CARS_N_RACERS), me = MR32(0x0065741Cu);
     if (MR32(0x0065B928u) || !n || me >= n || me >= CARS_MAX) return 0;
     const uint32_t car = MR32(CARS_L_RACER + 4u * me);
     return head_ptr(car) ? car : 0;
+}
+/* The game switches the cars' lamps on for its night tracks only. Where it is dark (r_scene_dark: dusk, a deep forest, a tunnel) every car's go on
+ * once a race; the lamp key works as always. Once a frame (headlights.cpp Head_FrameEdge). */
+void pu_dusk_lamps(float dark){
+    static int done; static uint32_t last;
+    const uint32_t tick = MR32(0x00606AC4u);
+    if (!head_on() || !head_car() || tick < last){ done = 0; last = tick; return; }
+    last = tick;
+    if (done || tick < 64u || dark < 0.2f || MR32(0x00628A28u)) return;
+    done = 1;
+    int n = (int)MR32(CARS_N_CARS); if (n > CARS_MAX) n = CARS_MAX;
+    for (int i = 0; i < n; i++){ const uint32_t car = MR32(CARS_L_CARS + 4u * (uint32_t)i); if (head_ptr(car)) MR8(car + 0xD87u) |= 3u; }
 }
 static uint32_t head_lamps(uint32_t car);
 int pu_head_frame(float *o){
@@ -440,6 +454,7 @@ int pu_head_frame(float *o){
      * tracks 0). The sky's ambient tells no night from a shaded day track (night Landstrasse 0.09..0.68, day Normandie 0.18..0.43). */
     float dark = MR32(0x00628A28u) ? 1.0f : 0.0f;
     { extern float lm_night(void); const float lm = lm_night(); if (lm > dark) dark = lm; }   /* LM1 endurance: the night of the hour */
+    if (r_scene_dark){ const float d = r_scene_dark(); if (d > dark) dark = d; }
     static int lg = -1; if (lg < 0){ const char *e = getenv("HEADLOG"); lg = e && *e == '1'; }
     if (lg){ static int k; if (++k % 600 == 0) fprintf(stderr, "[head] night %d axle %.1f %.1f %.1f right %.2f %.2f %.2f\n",
                                                      (int)dark, o[0], o[1], o[2], o[6], o[7], o[8]); }

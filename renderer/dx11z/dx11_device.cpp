@@ -278,6 +278,10 @@ static bool CreateStates(DX11Device& dev) {
     glow(bd, D3D11_BLEND_ZERO, D3D11_BLEND_ZERO);
     dev.device->CreateBlendState(&bd, &dev.blendOpaque);
 
+    bd.AlphaToCoverageEnable = TRUE;      // EDGE1
+    dev.device->CreateBlendState(&bd, &dev.blendCutout);
+    bd.AlphaToCoverageEnable = FALSE;
+
     // G1: the four grAlphaBlendFunction pairs dx7z selects from state 0x38
     // (jump table 600039BC): rgb (src, dst); alpha always (ONE, ZERO).
     static const D3D11_BLEND kBlendPairs[4][2] = {
@@ -1147,7 +1151,7 @@ void DX11_UpdateScreenCB(DX11Device& dev) {
         data[17] = dev.a2cActive ? 1.0f : 0.0f;
         data[18] = dev.hardCutoutActive ? 1.0f : 0.0f;
         data[19] = dev.sunMaskDraw ? 1.0f : 0.0f;   // MAT16: sun sprite inside a capture
-        data[20] = dev.glowShare; data[21] = data[22] = data[23] = 0.0f;
+        data[20] = dev.glowShare; data[21] = (float)dev.cutoutEdge; data[22] = data[23] = 0.0f;
         dev.context->Unmap(dev.cbScreen, 0);
     }
 }
@@ -1595,6 +1599,7 @@ void DX11_Shutdown(DX11Device& dev) {
         for (auto& state : comparisons) SafeRelease(state);
     SafeRelease(dev.rasterState);
     SafeRelease(dev.blendOpaque);
+    SafeRelease(dev.blendCutout);
     SafeRelease(dev.blendNoColor);
     SafeRelease(dev.blendAlpha);
     State_ReleaseCaches();

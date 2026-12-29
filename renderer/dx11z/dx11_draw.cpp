@@ -14,6 +14,7 @@
 #include "car_shading.h"
 #include "car_paint.h"
 #include "car_fx.h"
+#include "headlights.h"
 #include <math.h>
 const uint8_t* R_GuestPtrAt(uint32_t guestAddr);   // nfs5-web (thrash_dx11.cpp)
 
@@ -337,6 +338,7 @@ void Draw_Shutdown() {
     delete[] g_scratch; g_scratch = nullptr;
     delete[] g_mirrorScratch; g_mirrorScratch = nullptr;
     CarFx_Shutdown();
+    Head_Shutdown();
 }
 
 // G4: Glide guard band. The game submits some geometry unclipped (the sky
@@ -857,8 +859,13 @@ static void FlushVerts(DrawVertex* verts, int count, D3D11_PRIMITIVE_TOPOLOGY to
 
     CarConstants fxk;
     if (fx) { CarFx_Constants(fxk); if (!CarFx_Begin(fx, fxk, fxSlot)) fx = CARFX_NONE; }
+    // HEAD1: what the track (and the cars' other pieces) draw, not the sky, no 2D
+    bool lit = !fx && !g_materialDraw && topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && !g_carFxCapture && State_RaceVideoMode() &&
+               g_dx.depthComparison != 7 && State_Peek(THRASH_STATE_BLEND_MODE) == 0 && g_dx.boundPS == g_dx.pixelShaderTex && verts[0].w != 1.0f;
+    if (lit) { if (g_dx.depthWrite) Head_SeeLight(&verts[0].color, sizeof(DrawVertex), count); lit = Head_BeginTrack(); }
     SubmitVerts(verts, count, topo);
     if (fx) CarFx_End();
+    if (lit) Head_EndTrack();
     if (tilingCutout) State_OverrideCutoutClamp(false);
     if (hardSuppressed) State_SuppressHardCutout(false);
 }

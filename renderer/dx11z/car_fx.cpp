@@ -7,6 +7,7 @@
 #include <cstring>
 #include "car_fx.h"
 #include "bloom.h"
+#include "headlights.h"
 #include "car_paint.h"
 #include "car_shading.h"
 #include "scene_probe.h"
@@ -166,6 +167,9 @@ float3 shade_car(float3 Nb, float3 Nc, float3 N, float3 V, float3 L, float3 base
     float3 spec_coat = sunc * spec_s * lit * (D_GGX(cNdotH, coat_r) * G_Smith(cNdotV, cNdotL, coat_r) * fresnel((float3)0.04, VdotH) * coat) / (4.0 * cNdotV * cNdotL + 0.001) * cNdotL;
     return (diffuse + spec + refl) * (1.0 - Fc) + spec_coat + env_coat * Fc * refl_s;
 }
+)HLSL"
+#include "headlights_hlsl.inc"
+R"HLSL(
 PO PSCar(VO i) {
     float2 uv = i.uvq.xy / i.uvq.z;
     float4 albedo = tx.Sample(sm, uv);
@@ -201,6 +205,11 @@ PO PSCar(VO i) {
                            keep, rough_coat, envCone(N, 60.0, sun.w), area);
     rgb *= max(lerp(1.0, saturate(1.0 - gv / 127.5), P_SEAM), 0.0);
     rgb = lerp(albedo.rgb * i.color.rgb, rgb, pk.r);      // what the game does not paint keeps its look
+    // HEAD2: the headlights on it, and the lamps' spots in the clear coat
+    float gl = keep * pk.r, ks = h4.y * (0.25 + 0.75 * gl) * 20.0;
+    float4 hl = headAt(P, N, V, ks, lerp(0.35, 0.08, gl));
+    float2 bc = botCar(P, N, V, ks, lerp(0.35, 0.14, gl));
+    rgb += albedo.rgb * hl.rgb * h4.x + headCol() * hl.w + g_bt * (albedo.rgb * bc.x * h4.x + bc.y);
 #ifdef DBG
     rgb = DBG == 1 ? float3(pk.r, 1.0 - pk.r, pk.r) : DBG == 2 ? N * 0.5 + 0.5 : DBG == 3 ? envK(N, V, 0.0, 1.0) : DBG == 4 ? i.color.rgb : float3(keep, pk.r, vis);
 #endif
@@ -221,6 +230,8 @@ PO PSGlass(VO i) {
     float t = 1.0 - NdotV, t2 = t * t, F = 0.04 + 0.96 * t2 * t2 * t, vis = sunVisibility();
     float3 env = envGain(envK(N, V, R * MAXMIP, P_SUN_REFL * vis), sun.w);
     float3 spec = SUN_COL * P_SUN_REFL * vis * 20.0 * lum(i.color.rgb) * (D_GGX(NdotH, R) * G_Smith(NdotV, NdotL, R) * fresnel((float3)0.04, VdotH)) / (4.0 * NdotV * NdotL + 0.001) * NdotL;
+    float gb = botCar(P, N, V, h4.y * 20.0, 0.05).y;
+    spec += headCol() * headAt(P, N, V, h4.y * 20.0, 0.05).w + g_bt * gb;
     float clear = 1.0 - fogOf(i.uvq.z);
     return Out(float4((env * F + spec) * clear, F * clear));
 }
@@ -455,6 +466,7 @@ bool CarFx_Begin(int kind, const CarConstants& k, int paintSlot) {
     c->VSSetShader(g_vs, nullptr, 0); c->PSSetShader(g_ps[kind], nullptr, 0);
     c->VSSetConstantBuffers(1, 1, &g_cb); c->PSSetConstantBuffers(1, 1, &g_cb);
     c->PSSetShaderResources(1, 2, t); c->PSSetSamplers(1, 1, &g_sam);
+    Head_BindForCars();
     if (kind == CARFX_GLASS) DX11_SetBlend(g_dx, g_premul);
     return true;
 }
